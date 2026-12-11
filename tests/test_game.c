@@ -212,7 +212,6 @@ static int test_blink_and_shield_and_birds(void)
     s.birdsRemaining = 1;
 
     s.board[5][6] = CELL_BLINK;
-    s.blinkMask[5][6] = 1;
     s.blinkVisible = 1;
     TEST_ASSERT(game_move_snoopy(&s, DIR_RIGHT) == 0);
 
@@ -481,6 +480,60 @@ static int run_save_roundtrip_checks(const char *tmpSlot, const char *corruptSlo
         badBirds.birdsRemaining = 1;
         TEST_ASSERT(save_write_game(&badBirds, corruptSlot) == 1);
         TEST_ASSERT(save_read_game(&loaded, corruptSlot) == 0);
+    }
+
+    /* Full mid-Boss-fight save/load preserves transient combat state identically */
+    {
+        GameState bossSave, bossLoad;
+        init_blank_state(&bossSave);
+        TEST_ASSERT(level_load_campaign(&bossSave, 5) == 1);
+        bossSave.boss.hp = 2;
+        bossSave.boss.phase = 2;
+        bossSave.boss.row = 3;
+        bossSave.boss.col = 11;
+        bossSave.boss.stunTimerMs = 600;
+        bossSave.boss.flashTimerMs = 200;
+        bossSave.boss.moveAccumMs = 175;
+        bossSave.boss.dashCooldownMs = 3100;
+        bossSave.boss.dashTelegraphMs = 450;
+        bossSave.boss.dashDirRow = 1;
+        bossSave.boss.dashDirCol = 0;
+        bossSave.boss.supplyAccumMs = 5200;
+        bossSave.boss.phase2Triggered = 1;
+        bossSave.projectiles[0].row = 5;
+        bossSave.projectiles[0].col = 9;
+        bossSave.projectiles[0].dRow = -1;
+        bossSave.projectiles[0].dCol = 0;
+        bossSave.projectiles[0].active = 1;
+        bossSave.telegraphCount = 1;
+        bossSave.telegraphs[0].row = 4;
+        bossSave.telegraphs[0].col = 11;
+        bossSave.telegraphs[0].timerMs = 450;
+        bossSave.telegraphs[0].kind = 0;
+        bossSave.ballAccumMs = 80;
+        bossSave.blinkAccumMs = 500;
+        bossSave.minionAccumMs = 120;
+        bossSave.projAccumMs = 35;
+
+        TEST_ASSERT(save_write_game(&bossSave, tmpSlot) == 1);
+        TEST_ASSERT(save_read_game(&bossLoad, tmpSlot) == 1);
+        TEST_ASSERT(bossLoad.boss.row == 3 && bossLoad.boss.col == 11);
+        TEST_ASSERT(bossLoad.boss.moveAccumMs == 175);
+        TEST_ASSERT(bossLoad.boss.dashTelegraphMs == 450);
+        TEST_ASSERT(bossLoad.boss.dashDirRow == 1 && bossLoad.boss.dashDirCol == 0);
+        TEST_ASSERT(bossLoad.projectiles[0].active == 1);
+        TEST_ASSERT(bossLoad.projectiles[0].row == 5 && bossLoad.projectiles[0].col == 9);
+        TEST_ASSERT(bossLoad.projectiles[0].dRow == -1 && bossLoad.projectiles[0].dCol == 0);
+        TEST_ASSERT(bossLoad.telegraphCount == 1);
+        TEST_ASSERT(bossLoad.telegraphs[0].row == 4 && bossLoad.telegraphs[0].col == 11);
+        TEST_ASSERT(bossLoad.telegraphs[0].timerMs == 450 && bossLoad.telegraphs[0].kind == 0);
+        TEST_ASSERT(bossLoad.ballAccumMs == 80 && bossLoad.blinkAccumMs == 500);
+        TEST_ASSERT(bossLoad.minionAccumMs == 120 && bossLoad.projAccumMs == 35);
+
+        /* Reject corrupt .sav with invalid telegraph timer */
+        bossSave.telegraphs[0].timerMs = 0;
+        TEST_ASSERT(save_write_game(&bossSave, corruptSlot) == 1);
+        TEST_ASSERT(save_read_game(&bossLoad, corruptSlot) == 0);
     }
 
     return 0;

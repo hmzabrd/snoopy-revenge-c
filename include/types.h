@@ -154,7 +154,6 @@ typedef struct {
  */
 typedef struct {
     int board[BOARD_ROWS][BOARD_COLS];     /**< Terrain cell IDs */
-    int blinkMask[BOARD_ROWS][BOARD_COLS]; /**< Legacy/reserved mask for SNOOPY_SAVE_V1 .sav compatibility */
     int blinkVisible;                      /**< 1 when blinking walls are solid */
     int pushUsed[BOARD_ROWS][BOARD_COLS];  /**< 1 when CELL_PUSH_ONCE is locked */
 

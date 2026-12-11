@@ -17,7 +17,6 @@ all: $(TARGET)
 dirs:
 	@if not exist bin mkdir bin
 	@if not exist build mkdir build
-	@if not exist saves mkdir saves
 
 $(TARGET): $(ALL_OBJS) | dirs
 	$(CC) $(CFLAGS) -o $@ $(ALL_OBJS) $(LDFLAGS)

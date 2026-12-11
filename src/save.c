@@ -13,7 +13,7 @@
 #endif
 #include "save.h"
 
-#define SAVE_MAGIC "SNOOPY_SAVE_V1"
+#define SAVE_MAGIC "SNOOPY_SAVE"
 
 /**
  * @brief Case-insensitive ASCII comparison helper.
@@ -189,10 +189,11 @@ int save_write_game(const GameState *state, const char *saveName)
                 state->balls[i].active);
     }
 
-    fprintf(fp, "%d %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n",
+    fprintf(fp, "%d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n",
             state->boss.active, state->boss.row, state->boss.col,
             state->boss.hp, state->boss.maxHp, state->boss.phase,
             state->boss.stunTimerMs, state->boss.flashTimerMs,
+            state->boss.moveAccumMs,
             state->boss.dashCooldownMs, state->boss.dashTelegraphMs,
             state->boss.dashDirRow, state->boss.dashDirCol,
             state->boss.supplyAccumMs, state->boss.phase2Triggered,
@@ -206,8 +207,25 @@ int save_write_game(const GameState *state, const char *saveName)
                 state->minions[i].active);
     }
 
+    for (i = 0; i < MAX_PROJECTILES; i++) {
+        fprintf(fp, "%d %d %d %d %d\n",
+                state->projectiles[i].row, state->projectiles[i].col,
+                state->projectiles[i].dRow, state->projectiles[i].dCol,
+                state->projectiles[i].active);
+    }
+
+    fprintf(fp, "%d\n", state->telegraphCount);
+    for (i = 0; i < state->telegraphCount; i++) {
+        fprintf(fp, "%d %d %d %d\n",
+                state->telegraphs[i].row, state->telegraphs[i].col,
+                state->telegraphs[i].timerMs, state->telegraphs[i].kind);
+    }
+
+    fprintf(fp, "%d %d %d %d\n",
+            state->ballAccumMs, state->blinkAccumMs,
+            state->minionAccumMs, state->projAccumMs);
+
     write_matrix(fp, state->board);
-    write_matrix(fp, state->blinkMask);
     write_matrix(fp, state->pushUsed);
 
     if (ferror(fp)) {
@@ -306,14 +324,15 @@ int save_read_game(GameState *state, const char *saveName)
         }
     }
 
-    if (fscanf(fp, "%d %d %d %d %d %d %d %d %d %d %d %d %d %d %d",
+    if (fscanf(fp, "%d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d",
                &tmp.boss.active, &tmp.boss.row, &tmp.boss.col,
                &tmp.boss.hp, &tmp.boss.maxHp, &tmp.boss.phase,
                &tmp.boss.stunTimerMs, &tmp.boss.flashTimerMs,
+               &tmp.boss.moveAccumMs,
                &tmp.boss.dashCooldownMs, &tmp.boss.dashTelegraphMs,
                &tmp.boss.dashDirRow, &tmp.boss.dashDirCol,
                &tmp.boss.supplyAccumMs, &tmp.boss.phase2Triggered,
-               &tmp.boss.phase3Triggered) != 15) {
+               &tmp.boss.phase3Triggered) != 16) {
         fclose(fp);
         return 0;
     }
@@ -322,6 +341,7 @@ int save_read_game(GameState *state, const char *saveName)
         return 0;
     }
     if (tmp.boss.active) {
+        int dashManhattan = abs(tmp.boss.dashDirRow) + abs(tmp.boss.dashDirCol);
         if (tmp.boss.row < 0 || tmp.boss.row >= BOARD_ROWS ||
             tmp.boss.col < 0 || tmp.boss.col >= BOARD_COLS ||
             tmp.boss.maxHp < 1 || tmp.boss.maxHp > BOSS_MAX_HP ||
@@ -329,7 +349,10 @@ int save_read_game(GameState *state, const char *saveName)
             tmp.boss.phase < 1 || tmp.boss.phase > 3 ||
             tmp.boss.stunTimerMs < 0 || tmp.boss.stunTimerMs > 10000 ||
             tmp.boss.flashTimerMs < 0 || tmp.boss.flashTimerMs > 10000 ||
+            tmp.boss.moveAccumMs < 0 || tmp.boss.moveAccumMs > 10000 ||
             tmp.boss.dashCooldownMs < 0 || tmp.boss.dashCooldownMs > 20000 ||
+            tmp.boss.dashTelegraphMs < 0 || tmp.boss.dashTelegraphMs > 10000 ||
+            (tmp.boss.dashTelegraphMs > 0 && dashManhattan != 1) ||
             tmp.boss.supplyAccumMs < 0 || tmp.boss.supplyAccumMs > 30000 ||
             tmp.boss.dashDirRow < -1 || tmp.boss.dashDirRow > 1 ||
             tmp.boss.dashDirCol < -1 || tmp.boss.dashDirCol > 1 ||
@@ -363,16 +386,62 @@ int save_read_game(GameState *state, const char *saveName)
         }
     }
 
+    for (i = 0; i < MAX_PROJECTILES; i++) {
+        Projectile *p = &tmp.projectiles[i];
+        int manhattan;
+        if (fscanf(fp, "%d %d %d %d %d",
+                   &p->row, &p->col, &p->dRow, &p->dCol, &p->active) != 5) {
+            fclose(fp);
+            return 0;
+        }
+        manhattan = abs(p->dRow) + abs(p->dCol);
+        if ((p->active != 0 && p->active != 1) ||
+            (p->active && (p->row < 0 || p->row >= BOARD_ROWS ||
+                           p->col < 0 || p->col >= BOARD_COLS ||
+                           manhattan != 1))) {
+            fclose(fp);
+            return 0;
+        }
+    }
+
+    if (fscanf(fp, "%d", &tmp.telegraphCount) != 1 ||
+        tmp.telegraphCount < 0 || tmp.telegraphCount > MAX_TELEGRAPHS) {
+        fclose(fp);
+        return 0;
+    }
+    for (i = 0; i < tmp.telegraphCount; i++) {
+        TelegraphCell *tc = &tmp.telegraphs[i];
+        if (fscanf(fp, "%d %d %d %d",
+                   &tc->row, &tc->col, &tc->timerMs, &tc->kind) != 4) {
+            fclose(fp);
+            return 0;
+        }
+        if (tc->row < 0 || tc->row >= BOARD_ROWS ||
+            tc->col < 0 || tc->col >= BOARD_COLS ||
+            tc->timerMs < 1 || tc->timerMs > 10000 ||
+            (tc->kind != 0 && tc->kind != 1)) {
+            fclose(fp);
+            return 0;
+        }
+    }
+
+    if (fscanf(fp, "%d %d %d %d",
+               &tmp.ballAccumMs, &tmp.blinkAccumMs,
+               &tmp.minionAccumMs, &tmp.projAccumMs) != 4 ||
+        tmp.ballAccumMs < 0 || tmp.ballAccumMs > 30000 ||
+        tmp.blinkAccumMs < 0 || tmp.blinkAccumMs > 30000 ||
+        tmp.minionAccumMs < 0 || tmp.minionAccumMs > 30000 ||
+        tmp.projAccumMs < 0 || tmp.projAccumMs > 30000) {
+        fclose(fp);
+        return 0;
+    }
+
     if (!read_matrix(fp, tmp.board, CELL_EMPTY, CELL_BOSS_CAGE) ||
-        !read_matrix(fp, tmp.blinkMask, 0, 1) ||
         !read_matrix(fp, tmp.pushUsed, 0, 1)) {
         fclose(fp);
         return 0;
     }
     fclose(fp);
-
-    /* Reject transient dash telegraph state not serialized in save file. */
-    tmp.boss.dashTelegraphMs = 0;
 
     /* Validate board consistency & scalar ranges. */
     for (r = 0; r < BOARD_ROWS; r++) {

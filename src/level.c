@@ -66,7 +66,6 @@ static void reset_level_fields(GameState *state)
     for (r = 0; r < BOARD_ROWS; r++) {
         for (c = 0; c < BOARD_COLS; c++) {
             state->board[r][c] = CELL_EMPTY;
-            state->blinkMask[r][c] = 0;
             state->pushUsed[r][c] = 0;
         }
     }
@@ -341,9 +340,7 @@ int level_load_from_file(GameState *state, const char *filepath,
                     tmp.board[r][c] = CELL_EMPTY;
                 } else {
                     tmp.board[r][c] = val;
-                    if (val == CELL_BLINK) {
-                        tmp.blinkMask[r][c] = 1;
-                    } else if (val == CELL_BIRD) {
+                    if (val == CELL_BIRD) {
                         birdCount++;
                     } else if (val == CELL_PORTAL_A) {
                         portalACount++;
@@ -644,7 +641,6 @@ int level_generate_from_seed(GameState *state, const char *seedInput)
                     state->board[r][c] = CELL_BREAKABLE;
                 } else if (roll < 23) {
                     state->board[r][c] = CELL_BLINK;
-                    state->blinkMask[r][c] = 1;
                 } else {
                     state->board[r][c] = CELL_EMPTY;
                 }
@@ -657,7 +653,6 @@ int level_generate_from_seed(GameState *state, const char *seedInput)
                     state->board[r][c] = CELL_TRAP;
                 } else if (roll < 42) {
                     state->board[r][c] = CELL_BLINK;
-                    state->blinkMask[r][c] = 1;
                 } else if (roll < 46) {
                     state->board[r][c] = CELL_PUSH_ONCE;
                 } else if (roll < 50) {
@@ -674,7 +669,6 @@ int level_generate_from_seed(GameState *state, const char *seedInput)
     /* Stamp the 4 birds cleanly over their quadrant coordinates. */
     for (i = 0; i < BIRDS_PER_LEVEL; i++) {
         state->board[birds[i].row][birds[i].col] = CELL_BIRD;
-        state->blinkMask[birds[i].row][birds[i].col] = 0;
     }
     state->birdsRemaining = BIRDS_PER_LEVEL;
 
@@ -687,15 +681,11 @@ int level_generate_from_seed(GameState *state, const char *seedInput)
             !(pB.row == state->snoopy.row && pB.col == state->snoopy.col)) {
             state->board[pA.row][pA.col] = CELL_PORTAL_A;
             state->board[pB.row][pB.col] = CELL_PORTAL_B;
-            state->blinkMask[pA.row][pA.col] = 0;
-            state->blinkMask[pB.row][pB.col] = 0;
             if (state->board[2][5] != CELL_BIRD) {
                 state->board[2][5] = CELL_EMPTY;
-                state->blinkMask[2][5] = 0;
             }
             if (state->board[7][14] != CELL_BIRD) {
                 state->board[7][14] = CELL_EMPTY;
-                state->blinkMask[7][14] = 0;
             }
         }
     }
@@ -731,7 +721,6 @@ int level_generate_from_seed(GameState *state, const char *seedInput)
                     state->board[rCur][cCur] != CELL_PORTAL_A &&
                     state->board[rCur][cCur] != CELL_PORTAL_B) {
                     state->board[rCur][cCur] = CELL_EMPTY;
-                    state->blinkMask[rCur][cCur] = 0;
                 }
             }
         }
