@@ -46,7 +46,6 @@ typedef struct {
  * Chiptune Music Compositions
  * ============================================================================ */
 
-/* Upbeat bouncy menu melody (~135 BPM) */
 static const MusicNote TRACK_MENU[] = {
     { 523, 131, 220 }, { 659, 131, 220 }, { 784, 165, 220 }, { 659, 196, 220 },
     { 698, 175, 220 }, { 880, 175, 220 }, { 784, 196, 440 },
@@ -58,7 +57,6 @@ static const MusicNote TRACK_MENU[] = {
     { 523, 131, 660 }, {   0,   0, 220 }
 };
 
-/* Cheerful retro puzzle-adventure gameplay theme */
 static const MusicNote TRACK_LEVEL[] = {
     { 659, 165, 180 }, { 784, 196, 180 }, { 880, 220, 180 }, { 784, 196, 180 },
     { 659, 165, 180 }, { 523, 131, 180 }, { 587, 147, 360 },
@@ -76,7 +74,6 @@ static const MusicNote TRACK_LEVEL[] = {
     { 523, 131, 540 }, {   0,   0, 180 }
 };
 
-/* High-tempo dramatic Red Baron aerial boss theme */
 static const MusicNote TRACK_BOSS[] = {
     { 440, 110, 140 }, { 523, 110, 140 }, { 659, 131, 140 }, { 523, 110, 140 },
     { 440, 110, 140 }, { 659, 131, 140 }, { 698, 147, 140 }, { 659, 131, 140 },
@@ -89,7 +86,7 @@ static const MusicNote TRACK_BOSS[] = {
 };
 
 /* ============================================================================
- * Sound Effect Definitions (Tuned Envelopes & Durations)
+ * Sound Effect Definitions
  * ============================================================================ */
 
 static const SfxSegment SFX_BIRD[] = {
@@ -145,12 +142,13 @@ static const SfxSegment SFX_MENU_SELECT[] = {
 
 static HWAVEOUT         g_hWaveOut = NULL;
 static WAVEHDR          g_hdrs[AUDIO_BUF_COUNT];
+static int              g_hdrPrepared[AUDIO_BUF_COUNT];
 static short            g_pcmBufs[AUDIO_BUF_COUNT][AUDIO_BUF_LEN];
 static HANDLE           g_audioEvent = NULL;
 static HANDLE           g_audioThread = NULL;
 static CRITICAL_SECTION g_audioLock;
 static volatile LONG    g_stopping = 0;
-static int              g_audioReady = 0;
+static volatile LONG    g_audioReady = 0;
 
 static MusicTrack       g_track = MUSIC_NONE;
 static int              g_musicIdx = 0;
@@ -290,19 +288,46 @@ static DWORD WINAPI audio_worker_thread(LPVOID param)
     int i;
     (void)param;
 
-    while (!g_stopping) {
+    while (InterlockedCompareExchange(&g_stopping, 0, 0) == 0) {
         WaitForSingleObject(g_audioEvent, 60);
-        if (g_stopping) {
+        if (InterlockedCompareExchange(&g_stopping, 0, 0) != 0) {
             break;
         }
         for (i = 0; i < AUDIO_BUF_COUNT; i++) {
-            if (g_hdrs[i].dwFlags & WHDR_DONE) {
+            if ((g_hdrs[i].dwFlags & WHDR_DONE) &&
+                InterlockedCompareExchange(&g_stopping, 0, 0) == 0) {
                 fill_audio_buffer(g_pcmBufs[i], AUDIO_BUF_LEN);
-                waveOutWrite(g_hWaveOut, &g_hdrs[i], sizeof(WAVEHDR));
+                if (waveOutWrite(g_hWaveOut, &g_hdrs[i], sizeof(WAVEHDR)) != MMSYSERR_NOERROR) {
+                    break;
+                }
             }
         }
     }
     return 0;
+}
+
+/**
+ * @brief Releases partially or fully initialized waveOut resources.
+ */
+static void cleanup_waveout_resources(void)
+{
+    int i;
+    if (g_hWaveOut) {
+        waveOutReset(g_hWaveOut);
+        for (i = 0; i < AUDIO_BUF_COUNT; i++) {
+            if (g_hdrPrepared[i]) {
+                waveOutUnprepareHeader(g_hWaveOut, &g_hdrs[i], sizeof(WAVEHDR));
+                g_hdrPrepared[i] = 0;
+            }
+        }
+        waveOutClose(g_hWaveOut);
+        g_hWaveOut = NULL;
+    }
+    if (g_audioEvent) {
+        CloseHandle(g_audioEvent);
+        g_audioEvent = NULL;
+    }
+    DeleteCriticalSection(&g_audioLock);
 }
 
 void audio_init(void)
@@ -310,13 +335,24 @@ void audio_init(void)
     WAVEFORMATEX wfx;
     int i;
 
-    if (g_audioReady) {
+    if (InterlockedCompareExchange(&g_audioReady, 0, 0) != 0) {
         return;
     }
 
-    InitializeCriticalSection(&g_audioLock);
+    /* Reset all global mixer state cleanly so re-init after shutdown is fresh. */
+    g_track = MUSIC_NONE;
+    g_musicIdx = 0;
+    g_musicSample = 0;
+    g_leadPhase = 0;
+    g_bassPhase = 0;
+    g_paused = 0;
+    g_muted = 0;
+    InterlockedExchange(&g_stopping, 0);
     memset(&g_sfx, 0, sizeof(g_sfx));
     g_sfx.lfsr = 0xACE1u;
+    memset(g_hdrPrepared, 0, sizeof(g_hdrPrepared));
+
+    InitializeCriticalSection(&g_audioLock);
 
     memset(&wfx, 0, sizeof(wfx));
     wfx.wFormatTag = WAVE_FORMAT_PCM;
@@ -340,55 +376,54 @@ void audio_init(void)
         return;
     }
 
-    g_stopping = 0;
     for (i = 0; i < AUDIO_BUF_COUNT; i++) {
         memset(&g_hdrs[i], 0, sizeof(WAVEHDR));
         memset(g_pcmBufs[i], 0, sizeof(g_pcmBufs[i]));
         g_hdrs[i].lpData = (LPSTR)g_pcmBufs[i];
         g_hdrs[i].dwBufferLength = sizeof(g_pcmBufs[i]);
-        waveOutPrepareHeader(g_hWaveOut, &g_hdrs[i], sizeof(WAVEHDR));
-        waveOutWrite(g_hWaveOut, &g_hdrs[i], sizeof(WAVEHDR));
+        if (waveOutPrepareHeader(g_hWaveOut, &g_hdrs[i], sizeof(WAVEHDR)) != MMSYSERR_NOERROR) {
+            cleanup_waveout_resources();
+            return;
+        }
+        g_hdrPrepared[i] = 1;
+        if (waveOutWrite(g_hWaveOut, &g_hdrs[i], sizeof(WAVEHDR)) != MMSYSERR_NOERROR) {
+            cleanup_waveout_resources();
+            return;
+        }
     }
 
     g_audioThread = CreateThread(NULL, 0, audio_worker_thread, NULL, 0, NULL);
-    g_audioReady = 1;
+    if (!g_audioThread) {
+        cleanup_waveout_resources();
+        return;
+    }
+
+    InterlockedExchange(&g_audioReady, 1);
 }
 
 void audio_shutdown(void)
 {
-    int i;
-    if (!g_audioReady) {
+    if (InterlockedExchange(&g_audioReady, 0) == 0) {
         return;
     }
 
-    g_stopping = 1;
+    InterlockedExchange(&g_stopping, 1);
     if (g_audioEvent) {
         SetEvent(g_audioEvent);
     }
     if (g_audioThread) {
-        WaitForSingleObject(g_audioThread, 1000);
+        /* Worker wakes every <= 60ms on g_audioEvent; wait safely until exited. */
+        WaitForSingleObject(g_audioThread, INFINITE);
         CloseHandle(g_audioThread);
         g_audioThread = NULL;
     }
-    if (g_hWaveOut) {
-        waveOutReset(g_hWaveOut);
-        for (i = 0; i < AUDIO_BUF_COUNT; i++) {
-            waveOutUnprepareHeader(g_hWaveOut, &g_hdrs[i], sizeof(WAVEHDR));
-        }
-        waveOutClose(g_hWaveOut);
-        g_hWaveOut = NULL;
-    }
-    if (g_audioEvent) {
-        CloseHandle(g_audioEvent);
-        g_audioEvent = NULL;
-    }
-    DeleteCriticalSection(&g_audioLock);
-    g_audioReady = 0;
+
+    cleanup_waveout_resources();
 }
 
 void audio_set_music(MusicTrack track)
 {
-    if (!g_audioReady) {
+    if (InterlockedCompareExchange(&g_audioReady, 0, 0) == 0) {
         return;
     }
     EnterCriticalSection(&g_audioLock);
@@ -404,7 +439,7 @@ void audio_set_music(MusicTrack track)
 
 void audio_set_paused(int paused)
 {
-    if (!g_audioReady) {
+    if (InterlockedCompareExchange(&g_audioReady, 0, 0) == 0) {
         return;
     }
     EnterCriticalSection(&g_audioLock);
@@ -414,11 +449,14 @@ void audio_set_paused(int paused)
 
 void audio_set_muted(int muted)
 {
-    if (!g_audioReady) {
+    if (InterlockedCompareExchange(&g_audioReady, 0, 0) == 0) {
         return;
     }
     EnterCriticalSection(&g_audioLock);
     g_muted = muted ? 1 : 0;
+    if (g_muted) {
+        g_sfx.active = 0;
+    }
     LeaveCriticalSection(&g_audioLock);
 }
 
@@ -427,7 +465,7 @@ void audio_play_sfx(SoundEffect effect)
     const SfxSegment *segs = NULL;
     int count = 0;
 
-    if (!g_audioReady) {
+    if (InterlockedCompareExchange(&g_audioReady, 0, 0) == 0) {
         return;
     }
 
@@ -446,6 +484,8 @@ void audio_play_sfx(SoundEffect effect)
     case SND_GAMEOVER:    segs = SFX_GAMEOVER;    count = 4; break;
     case SND_MENU_MOVE:   segs = SFX_MENU_MOVE;   count = 1; break;
     case SND_MENU_SELECT: segs = SFX_MENU_SELECT; count = 2; break;
+    default:
+        return;
     }
 
     if (!segs || count <= 0) {
@@ -453,13 +493,15 @@ void audio_play_sfx(SoundEffect effect)
     }
 
     EnterCriticalSection(&g_audioLock);
-    g_sfx.segs = segs;
-    g_sfx.segCount = count;
-    g_sfx.segIdx = 0;
-    g_sfx.sampleInSeg = 0;
-    g_sfx.totalSegSamples = (MIX_SAMPLE_RATE * segs[0].durMs) / 1000;
-    if (g_sfx.totalSegSamples < 1) g_sfx.totalSegSamples = 1;
-    g_sfx.phase = 0;
-    g_sfx.active = 1;
+    if (!g_muted) {
+        g_sfx.segs = segs;
+        g_sfx.segCount = count;
+        g_sfx.segIdx = 0;
+        g_sfx.sampleInSeg = 0;
+        g_sfx.totalSegSamples = (MIX_SAMPLE_RATE * segs[0].durMs) / 1000;
+        if (g_sfx.totalSegSamples < 1) g_sfx.totalSegSamples = 1;
+        g_sfx.phase = 0;
+        g_sfx.active = 1;
+    }
     LeaveCriticalSection(&g_audioLock);
 }

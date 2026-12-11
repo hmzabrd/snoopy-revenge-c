@@ -19,18 +19,36 @@
 #include "level.h"
 
 /* Background color helper masks */
-#define BG_BROWN    (BACKGROUND_RED | BACKGROUND_GREEN)
-#define BG_PURPLE   (BACKGROUND_RED | BACKGROUND_BLUE)
-#define BG_TEAL     (BACKGROUND_GREEN | BACKGROUND_BLUE)
 #define BG_GRAY     BACKGROUND_INTENSITY
+#define TILE_BG(c)  ((WORD)(((c) & 0x07) << 4))
 
 /* Off-screen double buffer flushed atomically for zero flicker. */
 static CHAR_INFO g_backBuffer[RENDER_HEIGHT][RENDER_WIDTH];
+
+/* Initial console attributes saved in console_init() and restored in console_shutdown(). */
+static int g_consoleSaved = 0;
+static UINT g_origOutCP = 0;
+static UINT g_origInCP = 0;
+static WORD g_origAttr = COL_LIGHT_GRAY;
+static CONSOLE_CURSOR_INFO g_origCursor;
+static int g_origCursorSaved = 0;
+static CONSOLE_FONT_INFOEX g_origFont;
+static int g_origFontSaved = 0;
+static SMALL_RECT g_origWindow;
+static COORD g_origBufSize;
+static int g_origWindowSaved = 0;
 
 /* ============================================================================
  * Double-Buffer Drawing Primitives
  * ============================================================================ */
 
+/**
+ * @brief Writes a single character and Win32 attribute into the back buffer.
+ * @param x    [IN] Column coordinate [0..RENDER_WIDTH - 1].
+ * @param y    [IN] Row coordinate [0..RENDER_HEIGHT - 1].
+ * @param ch   [IN] Unicode glyph to write.
+ * @param attr [IN] Win32 color/background attribute.
+ */
 static void buf_put_char(int x, int y, WCHAR ch, WORD attr)
 {
     if (x < 0 || x >= RENDER_WIDTH || y < 0 || y >= RENDER_HEIGHT) {
@@ -40,6 +58,13 @@ static void buf_put_char(int x, int y, WCHAR ch, WORD attr)
     g_backBuffer[y][x].Attributes = attr;
 }
 
+/**
+ * @brief Writes a null-terminated ASCII/Latin-1 string into the back buffer.
+ * @param x    [IN] Starting column coordinate.
+ * @param y    [IN] Row coordinate.
+ * @param text [IN] Null-terminated string to render.
+ * @param attr [IN] Win32 color/background attribute.
+ */
 static void buf_put_str(int x, int y, const char *text, WORD attr)
 {
     int i;
@@ -158,6 +183,9 @@ static void buf_put_sprite_ex(int sx, int sy,
     }
 }
 
+/**
+ * @brief Clears the off-screen back buffer to spaces on a dark background.
+ */
 static void buf_clear(void)
 {
     int r, c;
@@ -169,33 +197,71 @@ static void buf_clear(void)
     }
 }
 
+/**
+ * @brief Atomically flushes the back buffer to the active console window,
+ *        clearing stale printf overhang when transitioning from text screens.
+ */
 static void buf_flush(void)
 {
     HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
     CONSOLE_SCREEN_BUFFER_INFO csbi;
     COORD bufSize = { RENDER_WIDTH, RENDER_HEIGHT };
     COORD bufCoord = { 0, 0 };
+    SHORT leftCol = 0;
     SHORT topRow = 0;
     SHORT drawW = RENDER_WIDTH;
     SHORT drawH = RENDER_HEIGHT;
     SMALL_RECT region;
 
     if (GetConsoleScreenBufferInfo(hOut, &csbi)) {
-        topRow = csbi.srWindow.Top;
-        if (topRow + RENDER_HEIGHT > csbi.dwSize.Y) {
-            topRow = 0;
+        if (csbi.dwCursorPosition.X != 0 || csbi.dwCursorPosition.Y != 0) {
+            console_clear();
+            if (!GetConsoleScreenBufferInfo(hOut, &csbi)) {
+                csbi.srWindow.Left = 0;
+                csbi.srWindow.Top = 0;
+                csbi.srWindow.Right = RENDER_WIDTH - 1;
+                csbi.srWindow.Bottom = RENDER_HEIGHT - 1;
+                csbi.dwSize.X = RENDER_WIDTH;
+                csbi.dwSize.Y = RENDER_HEIGHT;
+            }
         }
-        if (csbi.dwSize.X < drawW) {
-            drawW = csbi.dwSize.X;
-        }
-        if (csbi.dwSize.Y - topRow < drawH) {
-            drawH = (SHORT)(csbi.dwSize.Y - topRow);
+
+        {
+            SHORT winW = (SHORT)(csbi.srWindow.Right - csbi.srWindow.Left + 1);
+            SHORT winH = (SHORT)(csbi.srWindow.Bottom - csbi.srWindow.Top + 1);
+            if (winW <= 0 || winH <= 0) {
+                return;
+            }
+            leftCol = csbi.srWindow.Left;
+            topRow = csbi.srWindow.Top;
+            if (leftCol < 0 || leftCol >= csbi.dwSize.X) {
+                leftCol = 0;
+            }
+            if (topRow < 0 || topRow + RENDER_HEIGHT > csbi.dwSize.Y) {
+                topRow = 0;
+            }
+            if (csbi.dwSize.X - leftCol < drawW) {
+                drawW = (SHORT)(csbi.dwSize.X - leftCol);
+            }
+            if (winW < drawW) {
+                drawW = winW;
+            }
+            if (csbi.dwSize.Y - topRow < drawH) {
+                drawH = (SHORT)(csbi.dwSize.Y - topRow);
+            }
+            if (winH < drawH) {
+                drawH = winH;
+            }
         }
     }
 
-    region.Left = 0;
+    if (drawW <= 0 || drawH <= 0) {
+        return;
+    }
+
+    region.Left = leftCol;
     region.Top = topRow;
-    region.Right = (SHORT)(drawW - 1);
+    region.Right = (SHORT)(leftCol + drawW - 1);
     region.Bottom = (SHORT)(topRow + drawH - 1);
 
     WriteConsoleOutputW(hOut, &g_backBuffer[0][0], bufSize, bufCoord, &region);
@@ -205,6 +271,16 @@ static void buf_flush(void)
  * Multi-Color Animated 4x2 Tile & Entity Sprites
  * ============================================================================ */
 
+/**
+ * @brief Renders one 4x2 board tile sprite with optional target-highlight background.
+ * @param state     [IN] Read-only GameState.
+ * @param r         [IN] Board row [0..BOARD_ROWS - 1].
+ * @param c         [IN] Board col [0..BOARD_COLS - 1].
+ * @param sx        [IN] Screen X coordinate.
+ * @param sy        [IN] Screen Y coordinate.
+ * @param aimTarget [IN] Non-zero if Snoopy is currently aiming/facing this tile.
+ * @param animFrame [IN] Alternating 0/1 animation phase.
+ */
 static void draw_tile_sprite(const GameState *state, int r, int c,
                              int sx, int sy, int aimTarget, int animFrame)
 {
@@ -213,11 +289,11 @@ static void draw_tile_sprite(const GameState *state, int r, int c,
 
     switch (cell) {
     case CELL_EMPTY:
-        buf_put_sprite(sx, sy, L" \x00B7  ", L"    ", COL_DARK_GRAY);
+        buf_put_sprite(sx, sy, L" \x00B7  ", L"    ", COL_TILE_EMPTY);
         break;
 
     case CELL_BREAKABLE: {
-        WORD bg = aimTarget ? aimBg : (WORD)BG_BROWN;
+        WORD bg = aimTarget ? aimBg : TILE_BG(COL_TILE_BREAKABLE);
         WORD edge = (WORD)(COL_YELLOW | bg);
         WORD icon = (WORD)(COL_WHITE | bg);
         const WORD ta[4] = { edge, edge, edge, edge };
@@ -229,8 +305,9 @@ static void draw_tile_sprite(const GameState *state, int r, int c,
     }
 
     case CELL_PUSH_AUTO: {
-        WORD rim = (WORD)(COL_WHITE | BG_TEAL);
-        WORD arr = (WORD)(COL_YELLOW | BG_TEAL);
+        WORD bg = TILE_BG(COL_TILE_SLIDING);
+        WORD rim = (WORD)(COL_WHITE | bg);
+        WORD arr = (WORD)(COL_YELLOW | bg);
         const WORD ta[4] = { rim, rim, rim, rim };
         const WORD ba[4] = { arr, rim, rim, arr };
         buf_put_sprite_ex(sx, sy,
@@ -240,17 +317,18 @@ static void draw_tile_sprite(const GameState *state, int r, int c,
     }
 
     case CELL_TRAP: {
+        WORD bg = TILE_BG(COL_TILE_TRAP);
         const WORD ta[4] = {
-            (WORD)(COL_WHITE | BACKGROUND_RED),
-            (WORD)(COL_WHITE | BACKGROUND_RED),
-            (WORD)(COL_WHITE | BACKGROUND_RED),
-            (WORD)(COL_WHITE | BACKGROUND_RED)
+            (WORD)(COL_WHITE | bg),
+            (WORD)(COL_WHITE | bg),
+            (WORD)(COL_WHITE | bg),
+            (WORD)(COL_WHITE | bg)
         };
         const WORD ba[4] = {
-            (WORD)(COL_YELLOW | BACKGROUND_RED),
-            (WORD)(COL_WHITE | BACKGROUND_RED),
-            (WORD)(COL_WHITE | BACKGROUND_RED),
-            (WORD)(COL_YELLOW | BACKGROUND_RED)
+            (WORD)(COL_YELLOW | bg),
+            (WORD)(COL_WHITE | bg),
+            (WORD)(COL_WHITE | bg),
+            (WORD)(COL_YELLOW | bg)
         };
         buf_put_sprite_ex(sx, sy, L"\x25B2\x25B2\x25B2\x25B2", ta,
                           L"\x2663!!\x2663", ba);
@@ -264,13 +342,13 @@ static void draw_tile_sprite(const GameState *state, int r, int c,
             (WORD)(COL_WHITE | BG_GRAY),
             (WORD)(COL_WHITE | BG_GRAY),
             (WORD)(COL_LIGHT_GRAY | BG_GRAY),
-            (WORD)(COL_DARK_GRAY | BG_GRAY)
+            (WORD)(COL_TILE_WALL | BG_GRAY)
         };
         const WORD ba[4] = {
             (WORD)(COL_LIGHT_GRAY | BG_GRAY),
-            (WORD)(COL_DARK_GRAY | BG_GRAY),
-            (WORD)(COL_DARK_GRAY | BG_GRAY),
-            (WORD)(COL_DARK_GRAY | BG_GRAY)
+            (WORD)(COL_TILE_WALL | BG_GRAY),
+            (WORD)(COL_TILE_WALL | BG_GRAY),
+            (WORD)(COL_TILE_WALL | BG_GRAY)
         };
         buf_put_sprite_ex(sx, sy, top, ta, bot, ba);
         break;
@@ -280,28 +358,32 @@ static void draw_tile_sprite(const GameState *state, int r, int c,
         if (state->blinkVisible) {
             const WCHAR top[4] = { 0x2591, 0x2592, 0x2592, 0x2591 };
             const WCHAR bot[4] = { 0x2591, 0x25D9, 0x25D9, 0x2591 };
-            buf_put_sprite(sx, sy, top, bot, (WORD)(COL_WHITE | BG_PURPLE));
+            buf_put_sprite(sx, sy, top, bot,
+                           (WORD)(COL_WHITE | TILE_BG(COL_TILE_BLINK)));
         } else {
-            buf_put_sprite(sx, sy, L"\x00B7  \x00B7", L"\x00B7  \x00B7", COL_DARK_GRAY);
+            buf_put_sprite(sx, sy, L"\x00B7  \x00B7", L"\x00B7  \x00B7",
+                           COL_TILE_EMPTY);
         }
         break;
 
     case CELL_PUSH_ONCE:
         if (state->pushUsed[r][c]) {
             const WCHAR solid[4] = { 0x2593, 0x2593, 0x2593, 0x2593 };
-            buf_put_sprite(sx, sy, solid, solid, (WORD)(COL_DARK_GRAY | BACKGROUND_GREEN));
+            buf_put_sprite(sx, sy, solid, solid,
+                           (WORD)(COL_DARK_GRAY | TILE_BG(COL_TILE_PUSH_LOCK)));
         } else {
+            WORD bg = TILE_BG(COL_TILE_PUSH_ONCE);
             const WORD ta[4] = {
-                (WORD)(COL_WHITE | BACKGROUND_GREEN),
-                (WORD)(COL_WHITE | BACKGROUND_GREEN),
-                (WORD)(COL_WHITE | BACKGROUND_GREEN),
-                (WORD)(COL_WHITE | BACKGROUND_GREEN)
+                (WORD)(COL_WHITE | bg),
+                (WORD)(COL_WHITE | bg),
+                (WORD)(COL_WHITE | bg),
+                (WORD)(COL_WHITE | bg)
             };
             const WORD ba[4] = {
-                (WORD)(COL_WHITE | BACKGROUND_GREEN),
-                (WORD)(COL_YELLOW | BACKGROUND_GREEN),
-                (WORD)(COL_YELLOW | BACKGROUND_GREEN),
-                (WORD)(COL_WHITE | BACKGROUND_GREEN)
+                (WORD)(COL_WHITE | bg),
+                (WORD)(COL_YELLOW | bg),
+                (WORD)(COL_YELLOW | bg),
+                (WORD)(COL_WHITE | bg)
             };
             buf_put_sprite_ex(sx, sy,
                               L"\x2554\x2550\x2550\x2557", ta,
@@ -312,14 +394,14 @@ static void draw_tile_sprite(const GameState *state, int r, int c,
     case CELL_BIRD: {
         const WCHAR *top = animFrame ? L" \x2580\x2588\x25BA" : L" \x2584\x2588\x25BA";
         const WCHAR *bot = animFrame ? L" \x2584\x2588\x2588" : L" \x2580\x2588\x2588";
-        const WORD ta[4] = { COL_LIGHT_GRAY, COL_YELLOW, COL_YELLOW, COL_RED };
-        const WORD ba[4] = { COL_LIGHT_GRAY, COL_YELLOW, COL_YELLOW, COL_YELLOW };
+        const WORD ta[4] = { COL_LIGHT_GRAY, COL_TILE_BIRD, COL_TILE_BIRD, COL_RED };
+        const WORD ba[4] = { COL_LIGHT_GRAY, COL_TILE_BIRD, COL_TILE_BIRD, COL_TILE_BIRD };
         buf_put_sprite_ex(sx, sy, top, ta, bot, ba);
         break;
     }
 
     case CELL_SURPRISE: {
-        WORD bg = aimTarget ? aimBg : (WORD)BG_PURPLE;
+        WORD bg = aimTarget ? aimBg : TILE_BG(COL_TILE_SURPRISE);
         WORD rim = (WORD)((animFrame ? COL_CYAN : COL_YELLOW) | bg);
         WORD sym = (WORD)((animFrame ? COL_YELLOW : COL_WHITE) | bg);
         const WORD ta[4] = { rim, sym, sym, rim };
@@ -336,8 +418,8 @@ static void draw_tile_sprite(const GameState *state, int r, int c,
 
     case CELL_PORTAL_A:
     case CELL_PORTAL_B: {
-        WORD ring = (WORD)((animFrame ? COL_WHITE : COL_CYAN) | BACKGROUND_BLUE);
-        WORD core = (WORD)((animFrame ? COL_CYAN : COL_YELLOW) | BACKGROUND_BLUE);
+        WORD ring = (WORD)((animFrame ? COL_WHITE : COL_TILE_PORTAL) | BACKGROUND_BLUE);
+        WORD core = (WORD)((animFrame ? COL_TILE_PORTAL : COL_YELLOW) | BACKGROUND_BLUE);
         const WORD a[4] = { ring, core, core, ring };
         if (animFrame) {
             buf_put_sprite_ex(sx, sy, L"\x2554\x25CB\x25CB\x2557", a,
@@ -350,11 +432,12 @@ static void draw_tile_sprite(const GameState *state, int r, int c,
     }
 
     case CELL_BOSS_CAGE: {
+        WORD bg = TILE_BG(COL_TILE_CAGE);
         const WORD a[4] = {
-            (WORD)(COL_RED | BACKGROUND_RED),
-            (WORD)(COL_YELLOW | BACKGROUND_RED),
-            (WORD)(COL_YELLOW | BACKGROUND_RED),
-            (WORD)(COL_RED | BACKGROUND_RED)
+            (WORD)(COL_RED | bg),
+            (WORD)(COL_YELLOW | bg),
+            (WORD)(COL_YELLOW | bg),
+            (WORD)(COL_RED | bg)
         };
         buf_put_sprite_ex(sx, sy, L"\x2551##\x2551", a, L"\x2551##\x2551", a);
         break;
@@ -366,15 +449,22 @@ static void draw_tile_sprite(const GameState *state, int r, int c,
     }
 }
 
+/**
+ * @brief Renders Snoopy's 4x2 sprite, showing a flashing Shield aura when active.
+ * @param sx        [IN] Screen X coordinate.
+ * @param sy        [IN] Screen Y coordinate.
+ * @param state     [IN] Read-only GameState (checked for shieldTimerMs).
+ * @param animFrame [IN] Alternating 0/1 animation phase.
+ */
 static void draw_snoopy_sprite(int sx, int sy, const GameState *state, int animFrame)
 {
     int shielded = (state->shieldTimerMs > 0);
     /* Flash aura during final 1.5 seconds of shield as warning. */
     int shieldBlink = shielded && (state->shieldTimerMs <= 1500) && animFrame;
     WORD bg = (shielded && !shieldBlink) ? (WORD)BACKGROUND_BLUE : 0;
-    WORD white = (WORD)((shielded ? COL_YELLOW : COL_WHITE) | bg);
+    WORD white = (WORD)((shielded ? COL_TILE_SHIELDED : COL_TILE_SNOOPY) | bg);
     WORD ear   = (WORD)((shielded ? COL_CYAN   : COL_DARK_GRAY) | bg);
-    WORD collar = (WORD)((shielded ? COL_WHITE : COL_RED) | bg);
+    WORD collar = (WORD)((shielded ? COL_TILE_SNOOPY : COL_RED) | bg);
 
     const WCHAR top[4] = { L' ', 0x2584, 0x263A, 0x2584 };
     const WCHAR bot[4] = { L' ', 0x2590, 0x2588, 0x258C };
@@ -384,6 +474,13 @@ static void draw_snoopy_sprite(int sx, int sy, const GameState *state, int animF
     buf_put_sprite_ex(sx, sy, top, ta, bot, ba);
 }
 
+/**
+ * @brief Renders The Red Baron Boss sprite (with white/red flash on damage).
+ * @param sx        [IN] Screen X coordinate.
+ * @param sy        [IN] Screen Y coordinate.
+ * @param boss      [IN] Read-only BossState.
+ * @param animFrame [IN] Alternating 0/1 animation phase for propeller spin.
+ */
 static void draw_boss_sprite(int sx, int sy, const BossState *boss, int animFrame)
 {
     if (boss->flashTimerMs > 0) {
@@ -392,24 +489,31 @@ static void draw_boss_sprite(int sx, int sy, const BossState *boss, int animFram
         return;
     }
     {
-        const WORD ta[4] = { COL_RED, COL_YELLOW, COL_YELLOW, COL_RED };
-        const WORD ba[4] = { COL_RED, COL_WHITE, COL_RED, COL_RED };
+        const WORD ta[4] = { COL_TILE_BOSS, COL_YELLOW, COL_YELLOW, COL_TILE_BOSS };
+        const WORD ba[4] = { COL_TILE_BOSS, COL_WHITE, COL_TILE_BOSS, COL_TILE_BOSS };
         const WCHAR *bot = animFrame ? L"\x25C4\x2502\x2588\x25BA" : L"\x25C4\x2500\x2588\x25BA";
         buf_put_sprite_ex(sx, sy, L"\x2584RR\x2584", ta, bot, ba);
     }
 }
 
+/**
+ * @brief Renders a diagonal bouncing cannonball sprite (solid cyan when frozen).
+ * @param sx        [IN] Screen X coordinate.
+ * @param sy        [IN] Screen Y coordinate.
+ * @param frozen    [IN] Non-zero if Freeze Clock power-up is active.
+ * @param animFrame [IN] Alternating 0/1 shimmer phase.
+ */
 static void draw_ball_sprite(int sx, int sy, int frozen, int animFrame)
 {
     if (frozen) {
         buf_put_sprite(sx, sy, L"\x2584\x2588\x2588\x2584",
                        L"\x2580\x2588\x2588\x2580", COL_CYAN);
     } else if (animFrame) {
-        const WORD a[4] = { COL_BLUE, COL_CYAN, COL_CYAN, COL_BLUE };
+        const WORD a[4] = { COL_TILE_BALL, COL_CYAN, COL_CYAN, COL_TILE_BALL };
         buf_put_sprite_ex(sx, sy, L"\x2584\x2593\x2593\x2584", a,
                           L"\x2580\x2593\x2593\x2580", a);
     } else {
-        const WORD a[4] = { COL_BLUE, COL_WHITE, COL_CYAN, COL_BLUE };
+        const WORD a[4] = { COL_TILE_BALL, COL_WHITE, COL_CYAN, COL_TILE_BALL };
         buf_put_sprite_ex(sx, sy, L"\x2584\x2588\x2588\x2584", a,
                           L"\x2580\x2588\x2588\x2580", a);
     }
@@ -490,7 +594,8 @@ static void draw_perimeter_timer(const GameState *state, int animFrame)
     if (secLeft < 0) secLeft = 0;
     if (secLeft > LEVEL_TIME_SEC) secLeft = LEVEL_TIME_SEC;
 
-    activeSegments = (secLeft + 1) / 2;
+    activeSegments = (secLeft * PERIMETER_SEGMENTS + LEVEL_TIME_SEC - 1) / LEVEL_TIME_SEC;
+    if (activeSegments > PERIMETER_SEGMENTS) activeSegments = PERIMETER_SEGMENTS;
     if (state->freezeTimerMs > 0) {
         activeColor = (state->freezeTimerMs <= 1500 && animFrame) ? COL_WHITE : COL_CYAN;
     } else if (secLeft > 60) {
@@ -520,11 +625,40 @@ static void draw_perimeter_timer(const GameState *state, int animFrame)
  * Console Lifecycle & Input
  * ============================================================================ */
 
+/**
+ * @brief Reads the trailing scan code for a 0x00/0xE0 extended key without
+ *        blocking if no second byte is queued in the input buffer.
+ * @return Scan code byte, or 0 if unavailable.
+ */
+static int read_extended_code(void)
+{
+    return _kbhit() ? _getch() : 0;
+}
+
 void console_init(void)
 {
     HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
     CONSOLE_SCREEN_BUFFER_INFO csbi;
     CONSOLE_FONT_INFOEX cfi;
+
+    g_origOutCP = GetConsoleOutputCP();
+    g_origInCP = GetConsoleCP();
+    g_origCursorSaved = 0;
+    g_origFontSaved = 0;
+    g_origWindowSaved = 0;
+
+    if (hOut != INVALID_HANDLE_VALUE) {
+        if (GetConsoleCursorInfo(hOut, &g_origCursor)) {
+            g_origCursorSaved = 1;
+        }
+        if (GetConsoleScreenBufferInfo(hOut, &csbi)) {
+            g_origAttr = csbi.wAttributes;
+            g_origWindow = csbi.srWindow;
+            g_origBufSize = csbi.dwSize;
+            g_origWindowSaved = 1;
+        }
+    }
+    g_consoleSaved = 1;
 
     SetConsoleOutputCP(850);
     SetConsoleCP(850);
@@ -533,14 +667,17 @@ void console_init(void)
 
     memset(&cfi, 0, sizeof(cfi));
     cfi.cbSize = sizeof(cfi);
-    if (GetCurrentConsoleFontEx(hOut, FALSE, &cfi) && cfi.dwFontSize.Y < 22) {
+    if (hOut != INVALID_HANDLE_VALUE &&
+        GetCurrentConsoleFontEx(hOut, FALSE, &cfi) && cfi.dwFontSize.Y < 22) {
+        g_origFont = cfi;
+        g_origFontSaved = 1;
         cfi.dwFontSize.Y = 22;
         cfi.dwFontSize.X = 10;
         wcscpy(cfi.FaceName, L"Consolas");
         SetCurrentConsoleFontEx(hOut, FALSE, &cfi);
     }
 
-    if (GetConsoleScreenBufferInfo(hOut, &csbi)) {
+    if (hOut != INVALID_HANDLE_VALUE && GetConsoleScreenBufferInfo(hOut, &csbi)) {
         COORD largest = GetLargestConsoleWindowSize(hOut);
         SHORT needW = (largest.X >= RENDER_WIDTH) ? RENDER_WIDTH : largest.X;
         SHORT needH = (largest.Y >= RENDER_HEIGHT + 1) ? (RENDER_HEIGHT + 1) : largest.Y;
@@ -562,7 +699,41 @@ void console_init(void)
 
 void console_shutdown(void)
 {
+    HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
     audio_shutdown();
+
+    if (!g_consoleSaved) {
+        return;
+    }
+    g_consoleSaved = 0;
+
+    if (g_origOutCP != 0) {
+        SetConsoleOutputCP(g_origOutCP);
+    }
+    if (g_origInCP != 0) {
+        SetConsoleCP(g_origInCP);
+    }
+    if (hOut != INVALID_HANDLE_VALUE) {
+        if (g_origFontSaved) {
+            SetCurrentConsoleFontEx(hOut, FALSE, &g_origFont);
+        }
+        if (g_origWindowSaved) {
+            CONSOLE_SCREEN_BUFFER_INFO cur;
+            SetConsoleTextAttribute(hOut, g_origAttr);
+            if (g_origBufSize.X > 0 && g_origBufSize.Y > 0 &&
+                GetConsoleScreenBufferInfo(hOut, &cur)) {
+                SMALL_RECT shrunk = g_origWindow;
+                if (shrunk.Right >= cur.dwSize.X) shrunk.Right = (SHORT)(cur.dwSize.X - 1);
+                if (shrunk.Bottom >= cur.dwSize.Y) shrunk.Bottom = (SHORT)(cur.dwSize.Y - 1);
+                SetConsoleWindowInfo(hOut, TRUE, &shrunk);
+                SetConsoleScreenBufferSize(hOut, g_origBufSize);
+                SetConsoleWindowInfo(hOut, TRUE, &g_origWindow);
+            }
+        }
+        if (g_origCursorSaved) {
+            SetConsoleCursorInfo(hOut, &g_origCursor);
+        }
+    }
 }
 
 void console_clear(void)
@@ -607,7 +778,7 @@ InputAction console_poll_action(void)
 
     ch = _getch();
     if (ch == 0 || ch == 224) {
-        int ext = _getch();
+        int ext = read_extended_code();
         switch (ext) {
         case 72: return ACT_UP;
         case 80: return ACT_DOWN;
@@ -618,7 +789,7 @@ InputAction console_poll_action(void)
         }
     }
 
-    ch = tolower(ch);
+    ch = tolower((unsigned char)ch);
     switch (ch) {
     case 'w': return ACT_UP;
     case 's': return ACT_DOWN;
@@ -642,7 +813,7 @@ MenuKey console_read_menu_key(void)
     ch = _getch();
 
     if (ch == 0 || ch == 224) {
-        int ext = _getch();
+        int ext = read_extended_code();
         switch (ext) {
         case 72: return MKEY_UP;
         case 80: return MKEY_DOWN;
@@ -684,33 +855,57 @@ MenuKey console_read_menu_key(void)
         break;
     }
 
-    ch = tolower(ch);
+    ch = tolower((unsigned char)ch);
     if (ch == 'w' || ch == 'z') return MKEY_UP;
     if (ch == 's') return MKEY_DOWN;
     if (ch == 'm') return MKEY_MUTE;
     return MKEY_NONE;
 }
 
+void console_flush_input(void)
+{
+    while (_kbhit()) {
+        (void)_getch();
+    }
+}
+
 int console_wait_key(void)
 {
     int ch;
     fflush(stdout);
-    while (_kbhit()) {
-        _getch();
-    }
+    console_flush_input();
     ch = _getch();
     if (ch == 0 || ch == 224) {
-        _getch();
+        (void)read_extended_code();
         return 0;
     }
-    return tolower(ch);
+    return tolower((unsigned char)ch);
 }
 
+/**
+ * @brief Redraws the interactive text field and updates wrapped cursor position.
+ * @param hOut      [IN] Standard output console handle.
+ * @param startPos  [IN] Screen coordinates where the field begins.
+ * @param buf       [IN] Current text buffer.
+ * @param len       [IN] Current text length.
+ * @param maxLen    [IN] Maximum allowed character count.
+ * @param showSlots [IN] Non-zero to render "[____] (len/maxLen)" slot style.
+ */
 static void redraw_input_field(HANDLE hOut, COORD startPos, const char *buf,
                                int len, int maxLen, int showSlots)
 {
+    CONSOLE_SCREEN_BUFFER_INFO csbi;
+    SHORT bufW = RENDER_WIDTH;
+    SHORT maxY = RENDER_HEIGHT - 1;
+    int offsetX;
+    int totalX;
     int i;
     COORD cursorPos = startPos;
+
+    if (GetConsoleScreenBufferInfo(hOut, &csbi)) {
+        if (csbi.dwSize.X > 0) bufW = csbi.dwSize.X;
+        if (csbi.dwSize.Y > 0) maxY = (SHORT)(csbi.dwSize.Y - 1);
+    }
 
     SetConsoleCursorPosition(hOut, startPos);
     if (showSlots) {
@@ -724,7 +919,7 @@ static void redraw_input_field(HANDLE hOut, COORD startPos, const char *buf,
         putchar(']');
         console_set_color(COL_DARK_GRAY);
         printf(" (%d/%d)  ", len, maxLen);
-        cursorPos.X = (SHORT)(startPos.X + 1 + len);
+        offsetX = 1 + len;
     } else {
         console_set_color(COL_WHITE);
         for (i = 0; i < len; i++) {
@@ -733,8 +928,16 @@ static void redraw_input_field(HANDLE hOut, COORD startPos, const char *buf,
         for (i = len; i < maxLen + 2; i++) {
             putchar(' ');
         }
-        cursorPos.X = (SHORT)(startPos.X + len);
+        offsetX = len;
     }
+
+    totalX = (int)startPos.X + offsetX;
+    cursorPos.Y = (SHORT)(startPos.Y + totalX / bufW);
+    if (cursorPos.Y > maxY) {
+        cursorPos.Y = maxY;
+    }
+    cursorPos.X = (SHORT)(totalX % bufW);
+
     fflush(stdout);
     SetConsoleCursorPosition(hOut, cursorPos);
 }
@@ -752,9 +955,7 @@ int console_read_field(const char *prompt, char *outBuf, int maxLen,
     }
     outBuf[0] = '\0';
 
-    while (_kbhit()) {
-        _getch();
-    }
+    console_flush_input();
 
     console_set_color(COL_WHITE);
     if (prompt) {
@@ -772,7 +973,7 @@ int console_read_field(const char *prompt, char *outBuf, int maxLen,
     while (1) {
         int ch = _getch();
         if (ch == 0 || ch == 224) {
-            _getch();
+            (void)read_extended_code();
             continue;
         }
         if (ch == KEY_ESC) {
@@ -987,7 +1188,7 @@ void console_render_game(const GameState *state)
             for (k = 0; k < state->minionCount; k++) {
                 if (state->minions[k].active &&
                     state->minions[k].row == r && state->minions[k].col == c) {
-                    const WORD ma[4] = { COL_LIGHT_GRAY, COL_RED, COL_RED, COL_LIGHT_GRAY };
+                    const WORD ma[4] = { COL_TILE_MINION, COL_TILE_BOSS, COL_TILE_BOSS, COL_TILE_MINION };
                     buf_put_sprite_ex(sx, sy, L"\x25C4mm\x25BA", ma, L" \x2580\x2580 ", ma);
                 }
             }
@@ -1027,7 +1228,7 @@ void console_render_game(const GameState *state)
     }
 
     buf_put_str(2, 26,
-                "[WASD/Arrows] Move  [Space] Break  [F] Fire  [P] Pause  [K/F5] Save  [M] Mute  [Esc] Menu",
+                "[WASD/Arrows] Move [Space] Break [F] Fire [P] Pause [K/F5] Save [M] Mute [Esc] Menu",
                 COL_LIGHT_GRAY);
 
     buf_flush();
@@ -1053,9 +1254,7 @@ void console_show_level_intro(const GameState *state)
         return;
     }
 
-    while (_kbhit()) {
-        _getch();
-    }
+    console_flush_input();
 
     if (state->isSeedLevel) {
         borderCol = COL_GREEN;
@@ -1235,7 +1434,7 @@ int console_read_arcade_initials(int score, DifficultyMode diff, int victory,
         {
             int ch = _getch();
             if (ch == 0 || ch == 224) {
-                int ext = _getch();
+                int ext = read_extended_code();
                 if (ext == 75) {
                     slot = (slot + 2) % 3;
                     audio_play_sfx(SND_MENU_MOVE);
@@ -1264,8 +1463,12 @@ int console_read_arcade_initials(int score, DifficultyMode diff, int victory,
                 return 1;
             }
             if (ch == 8 || ch == 127) {
-                if (slot > 0) slot--;
-                letters[slot] = 'A';
+                if (letters[slot] != 'A') {
+                    letters[slot] = 'A';
+                } else if (slot > 0) {
+                    slot--;
+                    letters[slot] = 'A';
+                }
                 audio_play_sfx(SND_MENU_MOVE);
                 continue;
             }

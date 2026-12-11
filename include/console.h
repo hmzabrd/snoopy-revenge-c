@@ -77,6 +77,11 @@ MenuKey console_read_menu_key(void);
 int console_wait_key(void);
 
 /**
+ * @brief Discards any pending unread keypresses from the console input buffer.
+ */
+void console_flush_input(void);
+
+/**
  * @brief Reads text interactively with a strict max character cap and instant
  *        Esc cancellation back to the previous screen.
  * @param prompt    [IN]  Prompt text printed before the input slot.

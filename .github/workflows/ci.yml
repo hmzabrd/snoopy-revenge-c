@@ -25,6 +25,7 @@ jobs:
       - name: Compile game and run unit tests
         shell: msys2 {0}
         run: |
+          set -e
           mingw32-make clean
           mingw32-make all
           mingw32-make test

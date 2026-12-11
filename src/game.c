@@ -78,16 +78,17 @@ static int is_occupied_by_enemy(const GameState *state, int r, int c)
 }
 
 /**
- * @brief Marks Snoopy dead unless the Invincibility Shield is active.
- * @param state  [IN/OUT] Active GameState.
- * @param reason [IN]     Descriptive cause of death shown on screen.
+ * @brief Marks Snoopy dead unless the Invincibility Shield protects against the hit.
+ * @param state        [IN/OUT] Active GameState.
+ * @param reason       [IN]     Descriptive cause of death shown on screen.
+ * @param ignoreShield [IN]     Non-zero for lethal conditions like timeout expiry.
  */
-static void trigger_player_hit(GameState *state, const char *reason)
+static void trigger_player_hit(GameState *state, const char *reason, int ignoreShield)
 {
     if (state->playerDead || state->levelWon) {
         return;
     }
-    if (state->shieldTimerMs > 0) {
+    if (!ignoreShield && state->shieldTimerMs > 0) {
         return;
     }
     state->playerDead = 1;
@@ -96,7 +97,7 @@ static void trigger_player_hit(GameState *state, const char *reason)
 }
 
 /**
- * @brief Checks lethal collisions between Snoopy and balls, Red Baron, or minions.
+ * @brief Checks lethal collisions between Snoopy and traps, balls, Boss, or minions.
  * @param state [IN/OUT] Active GameState to test.
  */
 static void check_entity_collisions(GameState *state)
@@ -106,11 +107,17 @@ static void check_entity_collisions(GameState *state)
         return;
     }
 
+    if (in_bounds(state->snoopy.row, state->snoopy.col) &&
+        state->board[state->snoopy.row][state->snoopy.col] == CELL_TRAP) {
+        trigger_player_hit(state, "Stepped on a deadly trap!", 0);
+        return;
+    }
+
     for (i = 0; i < state->ballCount; i++) {
         if (state->balls[i].active &&
             state->balls[i].row == state->snoopy.row &&
             state->balls[i].col == state->snoopy.col) {
-            trigger_player_hit(state, "Hit by a bouncing ball!");
+            trigger_player_hit(state, "Hit by a bouncing ball!", 0);
             return;
         }
     }
@@ -118,7 +125,7 @@ static void check_entity_collisions(GameState *state)
     if (state->boss.active &&
         state->boss.row == state->snoopy.row &&
         state->boss.col == state->snoopy.col) {
-        trigger_player_hit(state, "Caught by The Red Baron!");
+        trigger_player_hit(state, "Caught by The Red Baron!", 0);
         return;
     }
 
@@ -126,7 +133,7 @@ static void check_entity_collisions(GameState *state)
         if (state->minions[i].active &&
             state->minions[i].row == state->snoopy.row &&
             state->minions[i].col == state->snoopy.col) {
-            trigger_player_hit(state, "Intercepted by a Scout Biplane!");
+            trigger_player_hit(state, "Intercepted by a Scout Biplane!", 0);
             return;
         }
     }
@@ -179,15 +186,6 @@ static int pick_safe_empty_cell(GameState *state, int minDist, int *outR, int *o
     return 0;
 }
 
-/**
- * @brief Applies damage to The Red Baron, handles knockback/stun, phase
- *        reinforcements, and unlocking the 4 corner cages at 0 HP.
- * @param state   [IN/OUT] Active GameState.
- * @param amount  [IN]     Damage points to subtract.
- * @param pushDr  [IN]     Knockback row direction.
- * @param pushDc  [IN]     Knockback col direction.
- * @param hitMsg  [IN]     Toast prefix describing the hit.
- */
 /**
  * @brief Unlocks all corner Boss Cages and clears minions/telegraphs on Boss defeat.
  * @param state [IN/OUT] Active GameState.
@@ -280,10 +278,20 @@ static void spawn_boss_phase3(GameState *state)
     set_toast(state, "FINAL PHASE! Red Baron deployed Scout Biplanes!");
 }
 
+/**
+ * @brief Applies damage to The Red Baron, handles knockback/stun, phase
+ *        reinforcements, and unlocking corner cages at 0 HP.
+ * @param state  [IN/OUT] Active GameState.
+ * @param amount [IN]     Damage points to subtract.
+ * @param pushDr [IN]     Knockback row direction.
+ * @param pushDc [IN]     Knockback col direction.
+ * @param hitMsg [IN]     Toast prefix describing the hit.
+ */
 static void damage_boss(GameState *state, int amount, int pushDr, int pushDc,
                         const char *hitMsg)
 {
     int kr, kc;
+    int phaseChanged = 0;
     if (!state->boss.active) {
         return;
     }
@@ -323,14 +331,14 @@ static void damage_boss(GameState *state, int amount, int pushDr, int pushDc,
     }
     if (state->boss.hp <= 2 && !state->boss.phase2Triggered) {
         spawn_boss_phase2(state);
-        return;
+        phaseChanged = 1;
     }
     if (state->boss.hp <= 1 && !state->boss.phase3Triggered) {
         spawn_boss_phase3(state);
-        return;
+        phaseChanged = 1;
     }
 
-    {
+    if (!phaseChanged) {
         char buf[MAX_TOAST_LEN];
         snprintf(buf, sizeof(buf), "%s Red Baron HP: %d/%d (Stunned!)",
                  hitMsg, state->boss.hp, state->boss.maxHp);
@@ -482,6 +490,11 @@ static int handle_sliding_block(GameState *state, int nr, int nc, int dr, int dc
         return 0;
     }
 
+    /* Prevent instant multi-hit mashing when stationary block is pinned against Boss. */
+    if (hitBoss && sr == nr && sc == nc && state->boss.stunTimerMs > 0) {
+        return 0;
+    }
+
     state->board[nr][nc] = CELL_EMPTY;
     state->board[sr][sc] = CELL_PUSH_AUTO;
     if (sr != nr || sc != nc) {
@@ -523,7 +536,7 @@ int game_move_snoopy(GameState *state, Direction dir)
             check_entity_collisions(state);
             return 1;
         }
-        trigger_player_hit(state, "Stepped on a deadly trap!");
+        trigger_player_hit(state, "Stepped on a deadly trap!", 0);
         return 1;
     }
 
@@ -609,7 +622,7 @@ int game_fire_projectile(GameState *state)
         return 0;
     }
     if (state->attackCharges <= 0) {
-        set_toast(state, "No Attack Charges! Break [♦] Bonus Crates first!");
+        set_toast(state, "No Attack Charges! Break Mystery Crates [*] first!");
         return 0;
     }
 
@@ -660,13 +673,15 @@ void game_update_balls(GameState *state)
         b->col = nc;
 
         /* Ball can also ride Teleporter Portals. */
-        tile = state->board[nr][nc];
-        if (tile == CELL_PORTAL_A || tile == CELL_PORTAL_B) {
-            int destType = (tile == CELL_PORTAL_A) ? CELL_PORTAL_B : CELL_PORTAL_A;
-            int pr, pc;
-            if (level_find_tile(state, destType, &pr, &pc)) {
-                b->row = pr;
-                b->col = pc;
+        if (in_bounds(nr, nc)) {
+            tile = state->board[nr][nc];
+            if (tile == CELL_PORTAL_A || tile == CELL_PORTAL_B) {
+                int destType = (tile == CELL_PORTAL_A) ? CELL_PORTAL_B : CELL_PORTAL_A;
+                int pr, pc;
+                if (level_find_tile(state, destType, &pr, &pc)) {
+                    b->row = pr;
+                    b->col = pc;
+                }
             }
         }
     }
@@ -674,8 +689,27 @@ void game_update_balls(GameState *state)
 
 void game_update_blink(GameState *state)
 {
+    int i;
     if (!state) {
         return;
+    }
+    /* Defer re-solidification while Snoopy, Boss, or any Minion stands inside a blink tile. */
+    if (!state->blinkVisible) {
+        if (in_bounds(state->snoopy.row, state->snoopy.col) &&
+            state->board[state->snoopy.row][state->snoopy.col] == CELL_BLINK) {
+            return;
+        }
+        if (state->boss.active && in_bounds(state->boss.row, state->boss.col) &&
+            state->board[state->boss.row][state->boss.col] == CELL_BLINK) {
+            return;
+        }
+        for (i = 0; i < state->minionCount; i++) {
+            if (state->minions[i].active &&
+                in_bounds(state->minions[i].row, state->minions[i].col) &&
+                state->board[state->minions[i].row][state->minions[i].col] == CELL_BLINK) {
+                return;
+            }
+        }
     }
     state->blinkVisible = !state->blinkVisible;
 }
@@ -703,7 +737,8 @@ static void update_projectiles(GameState *state)
 
         cell = state->board[nr][nc];
         if (cell == CELL_WALL || cell == CELL_BOSS_CAGE ||
-            cell == CELL_PUSH_ONCE || cell == CELL_PUSH_AUTO) {
+            cell == CELL_PUSH_ONCE || cell == CELL_PUSH_AUTO ||
+            (cell == CELL_BLINK && state->blinkVisible)) {
             p->active = 0;
             continue;
         }
@@ -799,13 +834,8 @@ static void update_boss(GameState *state, int elapsedMs)
         b->flashTimerMs -= elapsedMs;
         if (b->flashTimerMs < 0) b->flashTimerMs = 0;
     }
-    if (b->stunTimerMs > 0) {
-        b->stunTimerMs -= elapsedMs;
-        if (b->stunTimerMs < 0) b->stunTimerMs = 0;
-        return;
-    }
 
-    /* Resolve expiring telegraphs (hazard drops & Phase 3 dash completion). */
+    /* Always tick down telegraphs & supply respawns even while Boss is stunned. */
     for (i = 0; i < state->telegraphCount; ) {
         state->telegraphs[i].timerMs -= elapsedMs;
         if (state->telegraphs[i].timerMs <= 0) {
@@ -823,7 +853,6 @@ static void update_boss(GameState *state, int elapsedMs)
         }
     }
 
-    /* Periodic supply crate respawn so player never gets starved for shots. */
     b->supplyAccumMs += elapsedMs;
     if (b->supplyAccumMs >= BOSS_SUPPLY_RESPAWN_MS) {
         int r, c, surpriseCount = 0;
@@ -837,8 +866,14 @@ static void update_boss(GameState *state, int elapsedMs)
         }
         if (surpriseCount < 2 && pick_safe_empty_cell(state, 2, &r, &c)) {
             state->board[r][c] = CELL_SURPRISE;
-            set_toast(state, "Supply Crate [♦] air-dropped into the arena!");
+            set_toast(state, "Supply Crate [*] air-dropped into the arena!");
         }
+    }
+
+    if (b->stunTimerMs > 0) {
+        b->stunTimerMs -= elapsedMs;
+        if (b->stunTimerMs < 0) b->stunTimerMs = 0;
+        return;
     }
 
     /* Phase 3 telegraphed dash attack. */
@@ -868,25 +903,40 @@ static void update_boss(GameState *state, int elapsedMs)
         if (b->dashCooldownMs <= 0) {
             int dr = state->snoopy.row - b->row;
             int dc = state->snoopy.col - b->col;
-            int step;
+            int candR[2], candC[2];
+            int attempt, step, telegraphed = 0;
+
             if (abs(dr) >= abs(dc)) {
-                b->dashDirRow = (dr >= 0) ? 1 : -1;
-                b->dashDirCol = 0;
+                candR[0] = (dr >= 0) ? 1 : -1; candC[0] = 0;
+                candR[1] = 0; candC[1] = (dc >= 0) ? 1 : -1;
             } else {
-                b->dashDirRow = 0;
-                b->dashDirCol = (dc >= 0) ? 1 : -1;
+                candR[0] = 0; candC[0] = (dc >= 0) ? 1 : -1;
+                candR[1] = (dr >= 0) ? 1 : -1; candC[1] = 0;
             }
-            b->dashTelegraphMs = BOSS_TELEGRAPH_MS;
-            for (step = 1; step <= 3; step++) {
-                int tr = b->row + b->dashDirRow * step;
-                int tc = b->col + b->dashDirCol * step;
-                if (!is_enemy_passable(state, tr, tc)) {
+
+            for (attempt = 0; attempt < 2; attempt++) {
+                if (is_enemy_passable(state, b->row + candR[attempt],
+                                      b->col + candC[attempt])) {
+                    b->dashDirRow = candR[attempt];
+                    b->dashDirCol = candC[attempt];
+                    b->dashTelegraphMs = BOSS_TELEGRAPH_MS;
+                    for (step = 1; step <= 3; step++) {
+                        int tr = b->row + b->dashDirRow * step;
+                        int tc = b->col + b->dashDirCol * step;
+                        if (!is_enemy_passable(state, tr, tc)) {
+                            break;
+                        }
+                        add_telegraph(state, tr, tc, BOSS_TELEGRAPH_MS, 0);
+                    }
+                    telegraphed = 1;
                     break;
                 }
-                add_telegraph(state, tr, tc, BOSS_TELEGRAPH_MS, 0);
             }
-            set_toast(state, "WARNING [!]: Red Baron is lining up a Dash!");
-            return;
+            if (telegraphed) {
+                set_toast(state, "WARNING [!]: Red Baron is lining up a Dash!");
+                return;
+            }
+            b->dashCooldownMs = 1000;
         }
     }
 
@@ -962,11 +1012,11 @@ void game_tick(GameState *state, int elapsedMs)
         return;
     }
 
-    /* Countdown timer */
+    /* Countdown timer (not blocked by Invincibility Shield) */
     state->remainingMs -= elapsedMs;
     if (state->remainingMs <= 0) {
         state->remainingMs = 0;
-        trigger_player_hit(state, "Time's up! 120 seconds elapsed.");
+        trigger_player_hit(state, "Time's up! 120 seconds elapsed.", 1);
         return;
     }
 
@@ -978,7 +1028,7 @@ void game_tick(GameState *state, int elapsedMs)
     }
     state->ballAccumMs += elapsedMs;
     if (state->ballAccumMs >= ballInterval) {
-        state->ballAccumMs -= ballInterval;
+        state->ballAccumMs %= ballInterval;
         game_update_balls(state);
     }
 
@@ -987,7 +1037,7 @@ void game_tick(GameState *state, int elapsedMs)
                     ? BLINK_INTERVAL_HARD_MS : BLINK_INTERVAL_NORMAL_MS;
     state->blinkAccumMs += elapsedMs;
     if (state->blinkAccumMs >= blinkInterval) {
-        state->blinkAccumMs -= blinkInterval;
+        state->blinkAccumMs %= blinkInterval;
         game_update_blink(state);
     }
 
@@ -1000,7 +1050,7 @@ void game_tick(GameState *state, int elapsedMs)
                          ? MINION_INTERVAL_HARD_MS : MINION_INTERVAL_NORMAL_MS;
         state->minionAccumMs += elapsedMs;
         if (state->minionAccumMs >= minionInterval) {
-            state->minionAccumMs -= minionInterval;
+            state->minionAccumMs %= minionInterval;
             update_minions(state);
         }
     }
@@ -1048,8 +1098,9 @@ static void handle_run_end(const GameState *state, int victory)
     console_clear();
     console_set_color(victory ? COL_YELLOW : COL_RED);
     printf("\n   +------------------------------------------------------------------+\n");
-    printf("   |                  %s                  |\n",
-           victory ? "VICTORY! WOODSTOCK & FLOCK SAVED!" : "    GAME OVER - OUT OF LIVES     ");
+    printf("   |%s|\n",
+           victory ? "                VICTORY! WOODSTOCK & FLOCK SAVED!                 "
+                   : "                     GAME OVER - OUT OF LIVES                     ");
     printf("   +------------------------------------------------------------------+\n\n");
     console_set_color(COL_WHITE);
     printf("   Final Score : %06d points\n", state->totalScore);
@@ -1063,11 +1114,13 @@ static void handle_run_end(const GameState *state, int victory)
 void game_run_session(GameState *state)
 {
     ULONGLONG prevTick = GetTickCount64();
+    int attemptStartScore;
 
     if (!state) {
         return;
     }
 
+    attemptStartScore = state->totalScore;
     console_clear();
     audio_set_paused(0);
     audio_set_muted(state->soundMuted);
@@ -1088,6 +1141,11 @@ void game_run_session(GameState *state)
         nowTick = GetTickCount64();
         elapsedMs = (int)(nowTick - prevTick);
         prevTick = nowTick;
+        if (elapsedMs < 0) {
+            elapsedMs = 0;
+        } else if (elapsedMs > 250) {
+            elapsedMs = 250;
+        }
 
         while ((action = console_poll_action()) != ACT_NONE &&
                !state->playerDead && !state->levelWon) {
@@ -1121,15 +1179,21 @@ void game_run_session(GameState *state)
                 if (save_write_game(state, saveName)) {
                     console_set_color(COL_GREEN);
                     printf("\n  Game saved to saves/%s.sav!\n", saveName);
-                } else {
-                    console_set_color(COL_RED);
-                    printf("\n  Failed to save game (invalid name or I/O error).\n");
+                    console_set_color(COL_LIGHT_GRAY);
+                    printf("  Press any key to return to Main Menu...");
+                    console_wait_key();
+                    audio_set_paused(0);
+                    state->quitToMenu = 1;
+                    return;
                 }
+                console_set_color(COL_RED);
+                printf("\n  Failed to save game (invalid name or I/O error).\n");
                 console_set_color(COL_LIGHT_GRAY);
-                printf("  Press any key to return to Main Menu...");
+                printf("  Press any key to resume playing...");
                 console_wait_key();
-                state->quitToMenu = 1;
-                return;
+                console_clear();
+                prevTick = GetTickCount64();
+                break;
             }
             case ACT_UP:    game_move_snoopy(state, DIR_UP); break;
             case ACT_DOWN:  game_move_snoopy(state, DIR_DOWN); break;
@@ -1162,13 +1226,28 @@ void game_run_session(GameState *state)
             printf("\n  Press any key to restart level...");
             console_wait_key();
 
+            /* Restore level-entry score to prevent score farming across retries. */
+            state->totalScore = attemptStartScore;
+
             if (state->isSeedLevel) {
                 char seedCopy[MAX_SEED_LEN + 1];
                 strcpy(seedCopy, state->seedString);
-                level_generate_from_seed(state, seedCopy);
+                if (!level_generate_from_seed(state, seedCopy)) {
+                    audio_set_paused(0);
+                    return;
+                }
             } else if (!level_load_campaign(state, state->levelIndex)) {
+                audio_set_paused(0);
+                console_clear();
+                console_set_color(COL_RED);
+                printf("\n  Error reloading Level %d.\n", state->levelIndex);
+                console_set_color(COL_LIGHT_GRAY);
+                printf("  Press any key to return to Main Menu...");
+                console_wait_key();
                 return;
             }
+            audio_set_paused(0);
+            state->paused = 0;
             audio_set_music(state->boss.active ? MUSIC_BOSS : MUSIC_LEVEL);
             console_show_level_intro(state);
             console_clear();
@@ -1186,7 +1265,7 @@ void game_run_session(GameState *state)
             console_clear();
             console_set_color(COL_GREEN);
             printf("\n   +------------------------------------------------------------------+\n");
-            printf("   |                  LEVEL %d CLEARED!  +%05d POINTS                  |\n",
+            printf("   |                 LEVEL %d CLEARED!   +%06d POINTS                |\n",
                    state->levelIndex, gained);
             printf("   +------------------------------------------------------------------+\n\n");
             console_set_color(COL_WHITE);
@@ -1199,11 +1278,18 @@ void game_run_session(GameState *state)
             console_wait_key();
 
             if (!level_load_campaign(state, state->levelIndex + 1)) {
+                audio_set_paused(0);
                 console_clear();
+                console_set_color(COL_RED);
                 printf("\n  Error loading Level %d.\n", state->levelIndex + 1);
+                console_set_color(COL_LIGHT_GRAY);
+                printf("  Press any key to return to Main Menu...");
                 console_wait_key();
                 return;
             }
+            attemptStartScore = state->totalScore;
+            audio_set_paused(0);
+            state->paused = 0;
             audio_set_music(state->boss.active ? MUSIC_BOSS : MUSIC_LEVEL);
             console_show_level_intro(state);
             console_clear();

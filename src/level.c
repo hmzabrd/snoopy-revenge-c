@@ -8,6 +8,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+#include <errno.h>
+#include <limits.h>
 #include <windows.h>
 #include "level.h"
 
@@ -159,10 +161,11 @@ int level_find_tile(const GameState *state, int cellType, int *outRow, int *outC
 
 /**
  * @brief Checks if a tile can be traversed during solvability BFS.
- * @param cell [IN] CellType ID.
+ * @param cell       [IN] CellType ID.
+ * @param bossActive [IN] Non-zero if Red Baron Boss is present (cages unlockable).
  * @return 1 if walkable or breakable/unlockable, 0 if permanently blocked.
  */
-static int is_bfs_passable(int cell)
+static int is_bfs_passable(int cell, int bossActive)
 {
     return cell == CELL_EMPTY ||
            cell == CELL_BREAKABLE ||
@@ -171,7 +174,7 @@ static int is_bfs_passable(int cell)
            cell == CELL_SURPRISE ||
            cell == CELL_PORTAL_A ||
            cell == CELL_PORTAL_B ||
-           cell == CELL_BOSS_CAGE;
+           (cell == CELL_BOSS_CAGE && bossActive);
 }
 
 unsigned int level_next_rng(GameState *state)
@@ -224,12 +227,15 @@ int level_load_from_file(GameState *state, const char *filepath,
                          char *errMsg, int errLen)
 {
     FILE *fp;
-    int r, c, val;
+    GameState tmp;
+    char line[512];
+    int r, c;
     int snoopyCount = 0;
     int birdCount = 0;
     int portalACount = 0;
     int portalBCount = 0;
     int bossCount = 0;
+    int cageCount = 0;
 
     if (!state || !filepath) {
         if (errMsg && errLen > 0) {
@@ -246,66 +252,137 @@ int level_load_from_file(GameState *state, const char *filepath,
         return 0;
     }
 
-    reset_level_fields(state);
+    tmp = *state;
+    reset_level_fields(&tmp);
 
     for (r = 0; r < BOARD_ROWS; r++) {
-        for (c = 0; c < BOARD_COLS; c++) {
-            if (fscanf(fp, "%d", &val) != 1) {
-                fclose(fp);
-                if (errMsg && errLen > 0) {
-                    snprintf(errMsg, (size_t)errLen,
-                             "Malformed grid at row %d, col %d.", r + 1, c + 1);
-                }
-                return 0;
+        const char *p;
+        if (fgets(line, sizeof(line), fp) == NULL) {
+            fclose(fp);
+            if (errMsg && errLen > 0) {
+                snprintf(errMsg, (size_t)errLen, "Expected %d rows, ended at row %d.",
+                         BOARD_ROWS, r);
             }
-            if (val < CELL_EMPTY || val > CELL_BOSS_CAGE) {
-                fclose(fp);
-                if (errMsg && errLen > 0) {
-                    snprintf(errMsg, (size_t)errLen,
-                             "Invalid tile ID %d at row %d, col %d.", val, r + 1, c + 1);
-                }
-                return 0;
+            return 0;
+        }
+        /* Reject lines too long to fit cleanly inside buffer. */
+        if (strchr(line, '\n') == NULL && !feof(fp)) {
+            fclose(fp);
+            if (errMsg && errLen > 0) {
+                snprintf(errMsg, (size_t)errLen, "Line %d exceeds maximum length.", r + 1);
             }
+            return 0;
+        }
 
-            if (val == CELL_SNOOPY) {
-                snoopyCount++;
-                state->snoopy.row = r;
-                state->snoopy.col = c;
-                state->board[r][c] = CELL_EMPTY;
-            } else if (val == CELL_BALL) {
-                if (state->ballCount < MAX_BALLS) {
-                    Ball *b = &state->balls[state->ballCount];
-                    b->row = r;
-                    b->col = c;
-                    /* Alternate starting diagonal vector for multi-ball variety. */
-                    b->dRow = (state->ballCount % 2 == 0) ? 1 : -1;
-                    b->dCol = (state->ballCount % 2 == 0) ? 1 : -1;
-                    b->active = 1;
-                    state->ballCount++;
+        p = line;
+        for (c = 0; c < BOARD_COLS; c++) {
+            char *endPtr = NULL;
+            long parsed;
+            while (*p && isspace((unsigned char)*p)) {
+                p++;
+            }
+            if (*p == '\0') {
+                fclose(fp);
+                if (errMsg && errLen > 0) {
+                    snprintf(errMsg, (size_t)errLen,
+                             "Too few columns at row %d (col %d).", r + 1, c + 1);
                 }
-                state->board[r][c] = CELL_EMPTY;
-            } else if (val == CELL_BOSS) {
-                bossCount++;
-                state->boss.active = 1;
-                state->boss.row = r;
-                state->boss.col = c;
-                state->boss.hp = BOSS_MAX_HP;
-                state->boss.maxHp = BOSS_MAX_HP;
-                state->boss.phase = 1;
-                state->boss.dashCooldownMs = BOSS_DASH_COOLDOWN_MS;
-                state->board[r][c] = CELL_EMPTY;
-            } else {
-                state->board[r][c] = val;
-                if (val == CELL_BLINK) {
-                    state->blinkMask[r][c] = 1;
-                } else if (val == CELL_BIRD) {
-                    birdCount++;
-                } else if (val == CELL_PORTAL_A) {
-                    portalACount++;
-                } else if (val == CELL_PORTAL_B) {
-                    portalBCount++;
+                return 0;
+            }
+            errno = 0;
+            parsed = strtol(p, &endPtr, 10);
+            if (endPtr == p || errno == ERANGE ||
+                (*endPtr != '\0' && !isspace((unsigned char)*endPtr)) ||
+                parsed < CELL_EMPTY || parsed > CELL_BOSS_CAGE) {
+                fclose(fp);
+                if (errMsg && errLen > 0) {
+                    snprintf(errMsg, (size_t)errLen,
+                             "Invalid tile value at row %d, col %d.", r + 1, c + 1);
+                }
+                return 0;
+            }
+            p = endPtr;
+
+            {
+                int val = (int)parsed;
+                if (val == CELL_SNOOPY) {
+                    snoopyCount++;
+                    tmp.snoopy.row = r;
+                    tmp.snoopy.col = c;
+                    tmp.board[r][c] = CELL_EMPTY;
+                } else if (val == CELL_BALL) {
+                    if (tmp.ballCount >= MAX_BALLS) {
+                        fclose(fp);
+                        if (errMsg && errLen > 0) {
+                            snprintf(errMsg, (size_t)errLen,
+                                     "Too many balls (max %d).", MAX_BALLS);
+                        }
+                        return 0;
+                    }
+                    {
+                        Ball *b = &tmp.balls[tmp.ballCount];
+                        b->row = r;
+                        b->col = c;
+                        b->dRow = (tmp.ballCount % 2 == 0) ? 1 : -1;
+                        b->dCol = (tmp.ballCount % 2 == 0) ? 1 : -1;
+                        b->active = 1;
+                        tmp.ballCount++;
+                    }
+                    tmp.board[r][c] = CELL_EMPTY;
+                } else if (val == CELL_BOSS) {
+                    bossCount++;
+                    tmp.boss.active = 1;
+                    tmp.boss.row = r;
+                    tmp.boss.col = c;
+                    tmp.boss.hp = BOSS_MAX_HP;
+                    tmp.boss.maxHp = BOSS_MAX_HP;
+                    tmp.boss.phase = 1;
+                    tmp.boss.dashCooldownMs = BOSS_DASH_COOLDOWN_MS;
+                    tmp.board[r][c] = CELL_EMPTY;
+                } else {
+                    tmp.board[r][c] = val;
+                    if (val == CELL_BLINK) {
+                        tmp.blinkMask[r][c] = 1;
+                    } else if (val == CELL_BIRD) {
+                        birdCount++;
+                    } else if (val == CELL_PORTAL_A) {
+                        portalACount++;
+                    } else if (val == CELL_PORTAL_B) {
+                        portalBCount++;
+                    } else if (val == CELL_BOSS_CAGE) {
+                        cageCount++;
+                    }
                 }
             }
+        }
+
+        while (*p && isspace((unsigned char)*p)) {
+            p++;
+        }
+        if (*p != '\0') {
+            fclose(fp);
+            if (errMsg && errLen > 0) {
+                snprintf(errMsg, (size_t)errLen,
+                         "Extra tokens on row %d (expected %d columns).",
+                         r + 1, BOARD_COLS);
+            }
+            return 0;
+        }
+    }
+
+    /* Reject extra non-whitespace rows after BOARD_ROWS. */
+    while (fgets(line, sizeof(line), fp) != NULL) {
+        const char *p = line;
+        while (*p && isspace((unsigned char)*p)) {
+            p++;
+        }
+        if (*p != '\0') {
+            fclose(fp);
+            if (errMsg && errLen > 0) {
+                snprintf(errMsg, (size_t)errLen,
+                         "Extra data after row %d.", BOARD_ROWS);
+            }
+            return 0;
         }
     }
     fclose(fp);
@@ -339,8 +416,16 @@ int level_load_from_file(GameState *state, const char *filepath,
         }
         return 0;
     }
+    if (cageCount > 0 && bossCount == 0) {
+        if (errMsg && errLen > 0) {
+            snprintf(errMsg, (size_t)errLen,
+                     "Boss Cages (14) require a Boss (13) in the level.");
+        }
+        return 0;
+    }
 
-    state->birdsRemaining = birdCount;
+    tmp.birdsRemaining = birdCount;
+    *state = tmp;
     return 1;
 }
 
@@ -364,7 +449,7 @@ int level_load_campaign(GameState *state, int levelIndex)
         if (level_load_from_file(state, path, NULL, 0)) {
             if (state->boss.active) {
                 snprintf(state->toastMessage, sizeof(state->toastMessage),
-                         "THE RED BARON AWAITS! Break Bonus Crates [♦] for Attack Shots [F]!");
+                         "THE RED BARON AWAITS! Break Mystery Crates [*] for Attack Shots [F]!");
                 state->toastTimerMs = TOAST_DURATION_MS + 1500;
             } else {
                 snprintf(state->toastMessage, sizeof(state->toastMessage),
@@ -390,7 +475,8 @@ int level_verify_solvable(const GameState *state)
     const int dr[4] = { -1, 1, 0, 0 };
     const int dc[4] = { 0, 0, -1, 1 };
 
-    if (!state) {
+    if (!state || state->snoopy.row < 0 || state->snoopy.row >= BOARD_ROWS ||
+        state->snoopy.col < 0 || state->snoopy.col >= BOARD_COLS) {
         return 0;
     }
 
@@ -435,7 +521,8 @@ int level_verify_solvable(const GameState *state)
             int nr = cur.row + dr[i];
             int nc = cur.col + dc[i];
             if (nr >= 0 && nr < BOARD_ROWS && nc >= 0 && nc < BOARD_COLS &&
-                !visited[nr][nc] && is_bfs_passable(state->board[nr][nc])) {
+                !visited[nr][nc] &&
+                is_bfs_passable(state->board[nr][nc], state->boss.active)) {
                 visited[nr][nc] = 1;
                 queue[tail].row = nr;
                 queue[tail].col = nc;
@@ -591,7 +678,7 @@ int level_generate_from_seed(GameState *state, const char *seedInput)
     }
     state->birdsRemaining = BIRDS_PER_LEVEL;
 
-    /* Place one linked teleporter pair on empty interior cells. */
+    /* Place one linked teleporter pair and ensure both have open access. */
     {
         Position pA = { 2, 4 }, pB = { 7, 15 };
         if (state->board[pA.row][pA.col] != CELL_BIRD &&
@@ -602,6 +689,14 @@ int level_generate_from_seed(GameState *state, const char *seedInput)
             state->board[pB.row][pB.col] = CELL_PORTAL_B;
             state->blinkMask[pA.row][pA.col] = 0;
             state->blinkMask[pB.row][pB.col] = 0;
+            if (state->board[2][5] != CELL_BIRD) {
+                state->board[2][5] = CELL_EMPTY;
+                state->blinkMask[2][5] = 0;
+            }
+            if (state->board[7][14] != CELL_BIRD) {
+                state->board[7][14] = CELL_EMPTY;
+                state->blinkMask[7][14] = 0;
+            }
         }
     }
 
@@ -621,7 +716,7 @@ int level_generate_from_seed(GameState *state, const char *seedInput)
         state->ballCount++;
     }
 
-    /* Guarantee solvability via BFS; clear straight line if any bird blocked. */
+    /* Guarantee solvability via BFS; carve straight paths and re-verify. */
     if (!level_verify_solvable(state)) {
         for (i = 0; i < BIRDS_PER_LEVEL; i++) {
             int rCur = state->snoopy.row;
@@ -639,6 +734,9 @@ int level_generate_from_seed(GameState *state, const char *seedInput)
                     state->blinkMask[rCur][cCur] = 0;
                 }
             }
+        }
+        if (!level_verify_solvable(state)) {
+            return 0;
         }
     }
 

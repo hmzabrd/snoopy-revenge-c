@@ -8,7 +8,7 @@
 #define MENU_H
 
 /**
- * @brief Runs the interactive Main Menu loop until the player selects Quit (6).
+ * @brief Runs the interactive Main Menu loop until the player selects Quit (7).
  */
 void menu_run(void);
 

@@ -14,7 +14,8 @@
  *        collisions, traps, sliding blocks, push-once blocks, birds, and portals.
  * @param state [IN/OUT] Active GameState to update.
  * @param dir   [IN]     Target orthogonal direction.
- * @return 1 if Snoopy moved (or died on trap), 0 if blocked.
+ * @return 1 if the action succeeded (Snoopy moved, pushed a block, crushed Boss,
+ *         or triggered a hazard/win), 0 if blocked or inactive.
  */
 int game_move_snoopy(GameState *state, Direction dir);
 

@@ -15,6 +15,7 @@ void console_set_cursor_visible(int visible) { (void)visible; }
 InputAction console_poll_action(void) { return ACT_NONE; }
 MenuKey console_read_menu_key(void) { return MKEY_NONE; }
 int console_wait_key(void) { return 0; }
+void console_flush_input(void) {}
 
 int console_read_field(const char *prompt, char *outBuf, int maxLen,
                        int alnumOnly, int showSlots)
@@ -22,7 +23,7 @@ int console_read_field(const char *prompt, char *outBuf, int maxLen,
     (void)prompt;
     (void)alnumOnly;
     (void)showSlots;
-    if (outBuf && maxLen >= 0) {
+    if (outBuf && maxLen > 0) {
         outBuf[0] = '\0';
     }
     return 0;

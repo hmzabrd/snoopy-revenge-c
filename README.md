@@ -7,11 +7,11 @@ A retro Windows console puzzle-action game written in **C11**, inspired by *Snoo
 ## Highlights
 
 - **5 Handcrafted Campaign Levels + Final Boss Fight:** Progressive mechanics culminating in a 3-phase battle against **The Red Baron** (4 HP, telegraphed dash attacks, Scout Biplane minions, respawning mystery supply crates, and locked corner cages).
-- **Deterministic Seed Level Generator:** Enter up to 8 alphanumeric characters (`A–Z`, `0–9`) or leave blank for random; hashed with **FNV-1a + xorshift32** and verified with **Breadth-First Search (BFS)** so every generated seed is guaranteed solvable.
+- **Deterministic Seed Level Generator:** Enter up to 8 case-sensitive characters (`A–Z`, `a–z`, `0–9`, `_`, `-`) or leave blank for random; hashed with **FNV-1a + xorshift32** and verified with **Breadth-First Search (BFS)** so every generated seed is guaranteed solvable.
 - **Multi-Color Animated `4x2` Console Sprites:** Rendered in an `88 x 27` Win32 `CHAR_INFO` double buffer (`WriteConsoleOutputW`) for zero-flicker animations, colored tile backgrounds, level title cards, and a 60-segment countdown perimeter.
 - **2-Channel `waveOut` Chiptune Audio:** Real-time 16-bit 22050 Hz software synthesizer mixing looping background music tracks (`Menu`, `Level`, and `Boss` themes) underneath frequency-swept & noise sound effects.
 - **Retro Arcade Hall of Fame & Persistence:** Classic 3-letter (`[ A ] [ B ] [ C ]`) cabinet high-score entry (`scores.txt`), validated text save/load slots (`saves/*.sav`), password level jump, and **Normal / Hardcore (`1.5x`)** difficulty modes.
-- **Automated Test Suite & GitHub CI:** Headless C test runner verifying level integrity, 100-seed BFS determinism, block physics, boss combat, scoring, and save round-trips via `.github/workflows/ci.yml`.
+- **Automated Test Suite & GitHub CI:** Headless C test runner verifying level integrity, determinism and 100-seed BFS solvability, block physics, boss combat, scoring, and save round-trips via `.github/workflows/ci.yml`.
 
 ---
 
@@ -22,7 +22,7 @@ A retro Windows console puzzle-action game written in **C11**, inspired by *Snoo
 | **1** | The Doghouse Garden | Breakable crates, Mystery crates, Bouncing ball | `DOGHOUSE` |
 | **2** | Locked Corridors | Push-once blocks, Spike traps, Teleporter portals | `WOODSTOCK` |
 | **3** | Frozen Ricochet | Sliding ice blocks, Twin bouncing balls | `ICEBLOCK` |
-| **4** | Phasing Labyrinth | Blinking phase walls (3s cycle), Portal maze combos | `BLINKER` |
+| **4** | Phasing Labyrinth | Blinking phase walls (3.0s / 2.1s cycle), Portal maze combos | `BLINKER` |
 | **5** | Red Baron's Lair | 4-HP Red Baron Boss, Bark Shots, Crush blocks, Cages | `REDBARON` |
 
 ---

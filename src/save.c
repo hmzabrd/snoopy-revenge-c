@@ -8,9 +8,53 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 #include "save.h"
 
 #define SAVE_MAGIC "SNOOPY_SAVE_V1"
+
+/**
+ * @brief Case-insensitive ASCII comparison helper.
+ * @param a [IN] First string.
+ * @param b [IN] Second string.
+ * @return 0 if equal ignoring ASCII case, non-zero otherwise.
+ */
+static int save_str_icmp(const char *a, const char *b)
+{
+    while (*a && *b) {
+        int ca = tolower((unsigned char)*a);
+        int cb = tolower((unsigned char)*b);
+        if (ca != cb) {
+            return ca - cb;
+        }
+        a++;
+        b++;
+    }
+    return tolower((unsigned char)*a) - tolower((unsigned char)*b);
+}
+
+/**
+ * @brief Checks whether a save slot name collides with Windows reserved device names.
+ * @param name [IN] Candidate alphanumeric filename stem.
+ * @return 1 if reserved (unsafe on Windows), 0 if safe.
+ */
+static int is_reserved_windows_name(const char *name)
+{
+    static const char * const reserved[] = {
+        "CON", "PRN", "AUX", "NUL",
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
+    };
+    int i;
+    for (i = 0; i < (int)(sizeof(reserved) / sizeof(reserved[0])); i++) {
+        if (save_str_icmp(name, reserved[i]) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
 
 /**
  * @brief Returns "../" if executable was launched inside bin/ instead of repo root.
@@ -32,36 +76,34 @@ static const char *get_root_prefix(void)
 }
 
 /**
- * @brief Sanitizes a player-supplied filename into a safe path under saves/.
+ * @brief Validates a save slot name strictly ([A-Za-z0-9_-], non-reserved) and
+ *        formats saves/<name>.sav.
  * @param rawName [IN]  User-supplied save slot name.
  * @param outPath [OUT] Safe formatted path (saves/<name>.sav).
  * @param outLen  [IN]  Size of outPath buffer.
- * @return 1 if resulting name is non-empty, 0 otherwise.
+ * @return 1 if valid and formatted without truncation, 0 otherwise.
  */
 static int build_safe_save_path(const char *rawName, char *outPath, int outLen)
 {
-    char clean[64];
-    int i, idx = 0;
+    int i, written;
 
-    if (!rawName || rawName[0] == '\0') {
+    if (!rawName || rawName[0] == '\0' || !outPath || outLen <= 0) {
         return 0;
     }
 
-    for (i = 0; rawName[i] != '\0' && idx < (int)sizeof(clean) - 1; i++) {
+    for (i = 0; rawName[i] != '\0'; i++) {
         unsigned char ch = (unsigned char)rawName[i];
-        if (isalnum(ch) || ch == '_' || ch == '-') {
-            clean[idx++] = (char)ch;
+        if (!isalnum(ch) && ch != '_' && ch != '-') {
+            return 0;
         }
     }
-    clean[idx] = '\0';
-
-    if (idx == 0) {
+    if (i > 63 || is_reserved_windows_name(rawName)) {
         return 0;
     }
 
-    snprintf(outPath, (size_t)outLen, "%s%s/%s.sav",
-             get_root_prefix(), SAVES_DIR, clean);
-    return 1;
+    written = snprintf(outPath, (size_t)outLen, "%s%s/%s.sav",
+                       get_root_prefix(), SAVES_DIR, rawName);
+    return (written > 0 && written < outLen);
 }
 
 /**
@@ -105,12 +147,21 @@ static int read_matrix(FILE *fp, int matrix[BOARD_ROWS][BOARD_COLS],
 int save_write_game(const GameState *state, const char *saveName)
 {
     char path[MAX_PATH_LEN];
+    char dirPath[MAX_PATH_LEN];
     FILE *fp;
     int i;
 
     if (!state || !build_safe_save_path(saveName, path, sizeof(path))) {
         return 0;
     }
+
+#ifdef _WIN32
+    if (snprintf(dirPath, sizeof(dirPath), "%s%s", get_root_prefix(), SAVES_DIR) > 0) {
+        CreateDirectoryA(dirPath, NULL);
+    }
+#else
+    (void)dirPath;
+#endif
 
     fp = fopen(path, "w");
     if (!fp) {
@@ -159,6 +210,10 @@ int save_write_game(const GameState *state, const char *saveName)
     write_matrix(fp, state->blinkMask);
     write_matrix(fp, state->pushUsed);
 
+    if (ferror(fp)) {
+        fclose(fp);
+        return 0;
+    }
     if (fclose(fp) != 0) {
         return 0;
     }
@@ -172,11 +227,14 @@ int save_read_game(GameState *state, const char *saveName)
     char seedBuf[MAX_SEED_LEN + 1];
     FILE *fp;
     GameState tmp;
-    int diffInt, facingInt, i;
+    int diffInt, facingInt, i, r, c;
+    int callerMuted;
+    int boardBirds = 0;
 
     if (!state || !build_safe_save_path(saveName, path, sizeof(path))) {
         return 0;
     }
+    callerMuted = state->soundMuted;
 
     fp = fopen(path, "r");
     if (!fp) {
@@ -194,7 +252,7 @@ int save_read_game(GameState *state, const char *saveName)
         return 0;
     }
     if (strcmp(seedBuf, "NONE") != 0) {
-        strcpy(tmp.seedString, seedBuf);
+        snprintf(tmp.seedString, sizeof(tmp.seedString), "%s", seedBuf);
     }
 
     if (fscanf(fp, "%d %d %d %d %d",
@@ -203,14 +261,21 @@ int save_read_game(GameState *state, const char *saveName)
         fclose(fp);
         return 0;
     }
-    tmp.difficulty = (diffInt == DIFF_HARDCORE) ? DIFF_HARDCORE : DIFF_NORMAL;
+    if (diffInt != DIFF_NORMAL && diffInt != DIFF_HARDCORE) {
+        fclose(fp);
+        return 0;
+    }
+    tmp.difficulty = (DifficultyMode)diffInt;
 
     if (fscanf(fp, "%d %d %d", &tmp.snoopy.row, &tmp.snoopy.col, &facingInt) != 3) {
         fclose(fp);
         return 0;
     }
-    tmp.facing = (facingInt >= DIR_UP && facingInt <= DIR_LEFT)
-                 ? (Direction)facingInt : DIR_RIGHT;
+    if (facingInt < DIR_UP || facingInt > DIR_LEFT) {
+        fclose(fp);
+        return 0;
+    }
+    tmp.facing = (Direction)facingInt;
 
     if (fscanf(fp, "%d %d %d %d %d %u",
                &tmp.attackCharges, &tmp.freezeTimerMs, &tmp.shieldTimerMs,
@@ -231,7 +296,11 @@ int save_read_game(GameState *state, const char *saveName)
             fclose(fp);
             return 0;
         }
-        if (b->row < 0 || b->row >= BOARD_ROWS || b->col < 0 || b->col >= BOARD_COLS) {
+        if (b->row < 0 || b->row >= BOARD_ROWS ||
+            b->col < 0 || b->col >= BOARD_COLS ||
+            (b->dRow != -1 && b->dRow != 1) ||
+            (b->dCol != -1 && b->dCol != 1) ||
+            (b->active != 0 && b->active != 1)) {
             fclose(fp);
             return 0;
         }
@@ -248,6 +317,28 @@ int save_read_game(GameState *state, const char *saveName)
         fclose(fp);
         return 0;
     }
+    if (tmp.boss.active != 0 && tmp.boss.active != 1) {
+        fclose(fp);
+        return 0;
+    }
+    if (tmp.boss.active) {
+        if (tmp.boss.row < 0 || tmp.boss.row >= BOARD_ROWS ||
+            tmp.boss.col < 0 || tmp.boss.col >= BOARD_COLS ||
+            tmp.boss.maxHp < 1 || tmp.boss.maxHp > BOSS_MAX_HP ||
+            tmp.boss.hp < 1 || tmp.boss.hp > tmp.boss.maxHp ||
+            tmp.boss.phase < 1 || tmp.boss.phase > 3 ||
+            tmp.boss.stunTimerMs < 0 || tmp.boss.stunTimerMs > 10000 ||
+            tmp.boss.flashTimerMs < 0 || tmp.boss.flashTimerMs > 10000 ||
+            tmp.boss.dashCooldownMs < 0 || tmp.boss.dashCooldownMs > 20000 ||
+            tmp.boss.supplyAccumMs < 0 || tmp.boss.supplyAccumMs > 30000 ||
+            tmp.boss.dashDirRow < -1 || tmp.boss.dashDirRow > 1 ||
+            tmp.boss.dashDirCol < -1 || tmp.boss.dashDirCol > 1 ||
+            (tmp.boss.phase2Triggered != 0 && tmp.boss.phase2Triggered != 1) ||
+            (tmp.boss.phase3Triggered != 0 && tmp.boss.phase3Triggered != 1)) {
+            fclose(fp);
+            return 0;
+        }
+    }
 
     if (fscanf(fp, "%d", &tmp.minionCount) != 1 ||
         tmp.minionCount < 0 || tmp.minionCount > MAX_MINIONS) {
@@ -256,8 +347,17 @@ int save_read_game(GameState *state, const char *saveName)
     }
     for (i = 0; i < tmp.minionCount; i++) {
         Minion *m = &tmp.minions[i];
+        int manhattan;
         if (fscanf(fp, "%d %d %d %d %d",
                    &m->row, &m->col, &m->dRow, &m->dCol, &m->active) != 5) {
+            fclose(fp);
+            return 0;
+        }
+        manhattan = abs(m->dRow) + abs(m->dCol);
+        if (m->row < 0 || m->row >= BOARD_ROWS ||
+            m->col < 0 || m->col >= BOARD_COLS ||
+            (m->active != 0 && m->active != 1) ||
+            (m->active && manhattan != 1)) {
             fclose(fp);
             return 0;
         }
@@ -271,18 +371,40 @@ int save_read_game(GameState *state, const char *saveName)
     }
     fclose(fp);
 
-    /* Discard transient dash telegraph state not serialized in save file. */
+    /* Reject transient dash telegraph state not serialized in save file. */
     tmp.boss.dashTelegraphMs = 0;
 
-    /* Validate core invariants. */
+    /* Validate board consistency & scalar ranges. */
+    for (r = 0; r < BOARD_ROWS; r++) {
+        for (c = 0; c < BOARD_COLS; c++) {
+            int cell = tmp.board[r][c];
+            if (cell == CELL_SNOOPY || cell == CELL_BALL || cell == CELL_BOSS) {
+                return 0;
+            }
+            if (cell == CELL_BIRD) {
+                boardBirds++;
+            }
+        }
+    }
+
     if (tmp.lives < 1 || tmp.lives > MAX_LIVES ||
+        tmp.totalScore < 0 ||
         tmp.remainingMs <= 0 || tmp.remainingMs > LEVEL_TIME_MS ||
         tmp.levelIndex < 0 || tmp.levelIndex > CAMPAIGN_LEVEL_COUNT ||
+        (tmp.isSeedLevel != 0 && tmp.isSeedLevel != 1) ||
         tmp.snoopy.row < 0 || tmp.snoopy.row >= BOARD_ROWS ||
-        tmp.snoopy.col < 0 || tmp.snoopy.col >= BOARD_COLS) {
+        tmp.snoopy.col < 0 || tmp.snoopy.col >= BOARD_COLS ||
+        tmp.attackCharges < 0 || tmp.attackCharges > 99 ||
+        tmp.freezeTimerMs < 0 || tmp.freezeTimerMs > 30000 ||
+        tmp.shieldTimerMs < 0 || tmp.shieldTimerMs > 30000 ||
+        tmp.hasteTimerMs < 0 || tmp.hasteTimerMs > 30000 ||
+        (tmp.blinkVisible != 0 && tmp.blinkVisible != 1) ||
+        boardBirds < 1 || boardBirds > BIRDS_PER_LEVEL ||
+        tmp.birdsRemaining != boardBirds) {
         return 0;
     }
 
+    tmp.soundMuted = callerMuted;
     *state = tmp;
     snprintf(state->toastMessage, sizeof(state->toastMessage),
              "Saved game loaded! Resuming...");
@@ -293,11 +415,12 @@ int save_read_game(GameState *state, const char *saveName)
 void save_add_score(const char *playerName, int score, DifficultyMode difficulty)
 {
     char clean[MAX_NAME_LEN + 1];
+    char scoresPath[MAX_PATH_LEN];
     FILE *fp;
     int i, idx = 0;
 
     if (!playerName || playerName[0] == '\0') {
-        strcpy(clean, "Player");
+        strcpy(clean, "AAA");
     } else {
         for (i = 0; playerName[i] != '\0' && idx < MAX_NAME_LEN; i++) {
             unsigned char ch = (unsigned char)playerName[i];
@@ -309,71 +432,73 @@ void save_add_score(const char *playerName, int score, DifficultyMode difficulty
         }
         clean[idx] = '\0';
         if (idx == 0) {
-            strcpy(clean, "Player");
+            strcpy(clean, "AAA");
         }
     }
 
-    {
-        char scoresPath[MAX_PATH_LEN];
-        snprintf(scoresPath, sizeof(scoresPath), "%s%s", get_root_prefix(), SCORES_FILE);
-        fp = fopen(scoresPath, "a");
+    if (score < 0) {
+        score = 0;
     }
+
+    if (snprintf(scoresPath, sizeof(scoresPath), "%s%s",
+                 get_root_prefix(), SCORES_FILE) <= 0) {
+        return;
+    }
+    fp = fopen(scoresPath, "a");
     if (!fp) {
         return;
     }
     fprintf(fp, "%s %d %d\n", clean, score, (int)difficulty);
+    (void)ferror(fp);
     fclose(fp);
 }
 
 int save_load_top_scores(ScoreEntry *outEntries, int maxEntries)
 {
-    ScoreEntry all[200];
-    int count = 0;
-    int diffInt;
+    char scoresPath[MAX_PATH_LEN];
+    char line[128];
     FILE *fp;
-    int i, j;
+    int count = 0;
 
     if (!outEntries || maxEntries <= 0) {
         return 0;
     }
 
-    {
-        char scoresPath[MAX_PATH_LEN];
-        snprintf(scoresPath, sizeof(scoresPath), "%s%s", get_root_prefix(), SCORES_FILE);
-        fp = fopen(scoresPath, "r");
+    if (snprintf(scoresPath, sizeof(scoresPath), "%s%s",
+                 get_root_prefix(), SCORES_FILE) <= 0) {
+        return 0;
     }
+    fp = fopen(scoresPath, "r");
     if (!fp) {
         return 0;
     }
 
-    while (count < 200 &&
-           fscanf(fp, "%24s %d %d",
-                  all[count].playerName, &all[count].score, &diffInt) == 3) {
-        all[count].difficulty = (diffInt == DIFF_HARDCORE) ? DIFF_HARDCORE : DIFF_NORMAL;
-        count++;
+    /* Stream line-by-line keeping only the top maxEntries without arbitrary cutoff. */
+    while (fgets(line, sizeof(line), fp) != NULL) {
+        ScoreEntry entry;
+        int diffInt;
+        if (sscanf(line, "%24s %d %d",
+                   entry.playerName, &entry.score, &diffInt) != 3) {
+            continue;
+        }
+        entry.difficulty = (diffInt == DIFF_HARDCORE) ? DIFF_HARDCORE : DIFF_NORMAL;
+
+        if (count < maxEntries) {
+            int pos = count++;
+            while (pos > 0 && outEntries[pos - 1].score < entry.score) {
+                outEntries[pos] = outEntries[pos - 1];
+                pos--;
+            }
+            outEntries[pos] = entry;
+        } else if (entry.score > outEntries[maxEntries - 1].score) {
+            int pos = maxEntries - 1;
+            while (pos > 0 && outEntries[pos - 1].score < entry.score) {
+                outEntries[pos] = outEntries[pos - 1];
+                pos--;
+            }
+            outEntries[pos] = entry;
+        }
     }
     fclose(fp);
-
-    /* Sort descending by score (insertion/selection sort). */
-    for (i = 0; i < count - 1; i++) {
-        int best = i;
-        for (j = i + 1; j < count; j++) {
-            if (all[j].score > all[best].score) {
-                best = j;
-            }
-        }
-        if (best != i) {
-            ScoreEntry tmp = all[i];
-            all[i] = all[best];
-            all[best] = tmp;
-        }
-    }
-
-    if (count > maxEntries) {
-        count = maxEntries;
-    }
-    for (i = 0; i < count; i++) {
-        outEntries[i] = all[i];
-    }
     return count;
 }

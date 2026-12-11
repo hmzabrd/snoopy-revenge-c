@@ -20,7 +20,8 @@ const char *level_get_password(int levelIndex);
 /**
  * @brief Returns the human-readable title of a campaign level.
  * @param levelIndex [IN] 1-based campaign level number [1..CAMPAIGN_LEVEL_COUNT].
- * @return Read-only title string, or "Custom Seed" for level 0.
+ * @return Read-only title string, "Procedural Seed Level" for level 0,
+ *         or "Unknown" if levelIndex is out of range.
  */
 const char *level_get_title(int levelIndex);
 

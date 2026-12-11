@@ -58,6 +58,7 @@
 #define MAX_MINIONS             3
 #define MAX_PROJECTILES         4
 #define MAX_TELEGRAPHS          32
+/** Maximum storage length of a seed string in GameState/save files (>= SEED_INPUT_MAX). */
 #define MAX_SEED_LEN            24
 #define MAX_NAME_LEN            24
 #define MAX_PASSWORD_LEN        24
@@ -130,7 +131,7 @@
 #define ARENA_OFFSET_X              2
 #define ARENA_OFFSET_Y              3
 
-/* Seed length limit enforced interactively in Seed Level Generator */
+/* Maximum characters accepted interactively in Seed Level Generator (<= MAX_SEED_LEN) */
 #define SEED_INPUT_MAX              8
 
 /* ============================================================================
@@ -155,7 +156,7 @@
 #define COL_WHITE           15
 
 /* Semantic tile colors */
-#define COL_TILE_EMPTY      COL_LIGHT_GRAY
+#define COL_TILE_EMPTY      COL_DARK_GRAY
 #define COL_TILE_BREAKABLE  COL_BROWN
 #define COL_TILE_SLIDING    COL_CYAN
 #define COL_TILE_TRAP       COL_RED

@@ -163,11 +163,11 @@ static void show_scores_screen(void)
         printf("   NO RECORDS SET YET. PLAY A GAME AND CLAIM 1ST PLACE!\n");
     } else {
         console_set_color(COL_CYAN);
-        printf("   RANK    NAME      SCORE       MODE\n");
-        printf("   ----    ------    --------    --------\n");
+        printf("   RANK    NAME                SCORE       MODE\n");
+        printf("   ----    ----------------    --------    --------\n");
         for (i = 0; i < count; i++) {
             console_set_color((i == 0) ? COL_YELLOW : (i < 3 ? COL_GREEN : COL_WHITE));
-            printf("   %s    %-6.6s    %06d      %s\n",
+            printf("   %s    %-16.16s    %06d      %s\n",
                    ranks[i], entries[i].playerName, entries[i].score,
                    (entries[i].difficulty == DIFF_HARDCORE) ? "HARDCORE" : "NORMAL");
         }
@@ -184,6 +184,8 @@ void menu_run(void)
     int selected = 0;
     int soundMuted = 0;
 
+    console_clear();
+    console_flush_input();
     audio_set_music(MUSIC_MENU);
 
     while (running) {
@@ -236,11 +238,15 @@ void menu_run(void)
             if (level_load_campaign(&state, 1)) {
                 game_run_session(&state);
                 soundMuted = state.soundMuted;
-                audio_set_music(MUSIC_MENU);
+                console_clear();
+    console_flush_input();
+    audio_set_music(MUSIC_MENU);
             } else {
                 console_clear();
                 console_set_color(COL_RED);
-                printf("\n   Error: Could not load levels/level1.txt!\n");
+                printf("\n   Error: Could not load or validate Campaign Level 1.\n");
+                console_set_color(COL_LIGHT_GRAY);
+                printf("   Ensure levels/level1.txt is accessible, then press any key...");
                 console_wait_key();
             }
             break;
@@ -258,7 +264,9 @@ void menu_run(void)
                 state.soundMuted = soundMuted;
                 game_run_session(&state);
                 soundMuted = state.soundMuted;
-                audio_set_music(MUSIC_MENU);
+                console_clear();
+    console_flush_input();
+    audio_set_music(MUSIC_MENU);
             } else {
                 console_set_color(COL_RED);
                 printf("\n   Save file not found or invalid.\n");
@@ -292,10 +300,14 @@ void menu_run(void)
                 if (level_load_campaign(&state, lvl)) {
                     game_run_session(&state);
                     soundMuted = state.soundMuted;
-                    audio_set_music(MUSIC_MENU);
+                    console_clear();
+    console_flush_input();
+    audio_set_music(MUSIC_MENU);
                 } else {
                     console_set_color(COL_RED);
-                    printf("\n   Error loading level %d.\n", lvl);
+                    printf("\n   Error: Could not load or validate Campaign Level %d.\n", lvl);
+                    console_set_color(COL_LIGHT_GRAY);
+                    printf("   Press any key to return...");
                     console_wait_key();
                 }
             } else {
@@ -320,7 +332,7 @@ void menu_run(void)
             }
             print_screen_header("SEED LEVEL GENERATOR", COL_GREEN);
             console_set_color(COL_WHITE);
-            printf("   Enter up to %d characters (A-Z, 0-9) for a deterministic custom level.\n",
+            printf("   Enter up to %d characters (A-Z, a-z, 0-9, _, -) for a custom level.\n",
                    SEED_INPUT_MAX);
             printf("   Leave blank + Enter for a random seed, or press [Esc] to go back.\n\n");
             if (!console_read_field("   Seed: ", seed, SEED_INPUT_MAX, 1, 1)) {
@@ -330,7 +342,9 @@ void menu_run(void)
             level_generate_from_seed(&state, seed);
             game_run_session(&state);
             soundMuted = state.soundMuted;
-            audio_set_music(MUSIC_MENU);
+            console_clear();
+    console_flush_input();
+    audio_set_music(MUSIC_MENU);
             break;
         }
 
@@ -340,6 +354,11 @@ void menu_run(void)
 
         default:
             break;
+        }
+
+        if (running) {
+            console_clear();
+            console_flush_input();
         }
     }
 
