@@ -1,0 +1,15 @@
+# Build artifacts
+bin/
+build/
+*.o
+*.exe
+
+# Runtime player saves, scores & local assignment PDF
+saves/*.sav
+scores.txt
+*.pdf
+
+# Editor / OS clutter
+.vscode/
+.DS_Store
+Thumbs.db
