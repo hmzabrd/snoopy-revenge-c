@@ -139,12 +139,15 @@ static unsigned int fnv1a_hash(const char *str)
  * @param outCol     [OUT] Destination col if found.
  * @return 1 if found, 0 otherwise.
  */
-static int find_portal(const GameState *state, int targetType, int *outRow, int *outCol)
+int level_find_tile(const GameState *state, int cellType, int *outRow, int *outCol)
 {
     int r, c;
+    if (!state || !outRow || !outCol) {
+        return 0;
+    }
     for (r = 0; r < BOARD_ROWS; r++) {
         for (c = 0; c < BOARD_COLS; c++) {
-            if (state->board[r][c] == targetType) {
+            if (state->board[r][c] == cellType) {
                 *outRow = r;
                 *outCol = c;
                 return 1;
@@ -420,7 +423,7 @@ int level_verify_solvable(const GameState *state)
         if (curCell == CELL_PORTAL_A || curCell == CELL_PORTAL_B) {
             int pr, pc;
             int target = (curCell == CELL_PORTAL_A) ? CELL_PORTAL_B : CELL_PORTAL_A;
-            if (find_portal(state, target, &pr, &pc) && !visited[pr][pc]) {
+            if (level_find_tile(state, target, &pr, &pc) && !visited[pr][pc]) {
                 visited[pr][pc] = 1;
                 queue[tail].row = pr;
                 queue[tail].col = pc;

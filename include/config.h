@@ -11,7 +11,7 @@
 #define CONFIG_H
 
 /* ============================================================================
- * Core Game & Board Dimensions (ECE ING3 Specification)
+ * Core Game & Board Dimensions
  * ============================================================================ */
 
 /** Number of rows in a level grid (matrix height). */
@@ -170,35 +170,15 @@
 #define COL_TILE_SURPRISE   COL_MAGENTA
 #define COL_TILE_PORTAL     COL_CYAN
 #define COL_TILE_BOSS       COL_RED
-#define COL_TILE_BOSS_STUN  COL_YELLOW
 #define COL_TILE_CAGE       COL_DARK_RED
 #define COL_TILE_MINION     COL_LIGHT_GRAY
 #define COL_TILE_PROJ       COL_YELLOW
 #define COL_TILE_TELEGRAPH  COL_YELLOW
 
 /* ============================================================================
- * Unicode / Code Page 850 Display Glyphs
+ * Perimeter Timer Block Glyph
  * ============================================================================ */
 
-#define GLYPH_EMPTY         0x0020  /* ' ' */
-#define GLYPH_BREAKABLE     0x2660  /* ♠ Breakable crate */
-#define GLYPH_SLIDING       0x2192  /* → Auto-sliding block */
-#define GLYPH_TRAP          0x2663  /* ♣ Trap hazard */
-#define GLYPH_WALL          0x263C  /* ☼ Solid wall */
-#define GLYPH_BLINK         0x25D9  /* ◙ Blinking block */
-#define GLYPH_PUSH_ONCE     0x25AC  /* ▬ Push-once block */
-#define GLYPH_PUSH_LOCKED   0x25A0  /* ■ Locked push-once block */
-#define GLYPH_SNOOPY        0x263A  /* ☺ Snoopy */
-#define GLYPH_BALL          0x2642  /* ♂ Bouncing ball */
-#define GLYPH_BIRD          0x266B  /* ♫ Bird (Woodstock & flock) */
-#define GLYPH_SURPRISE      0x2666  /* ♦ Surprise / Mystery crate */
-#define GLYPH_PORTAL        0x25CE  /* ◎ Teleporter portal */
-#define GLYPH_BOSS          L'R'    /* R The Red Baron */
-#define GLYPH_CAGE          L'#'    /* # Boss corner barrier */
-#define GLYPH_MINION        L'm'    /* m Scout Biplane minion */
-#define GLYPH_PROJECTILE    0x2605  /* ★ Bark / Bone attack shot */
-#define GLYPH_TELEGRAPH     L'!'    /* ! Boss attack telegraph */
-#define GLYPH_HEART         0x2665  /* ♥ Life / HP icon */
 #define GLYPH_TIMER_SEG     0x2588  /* █ Perimeter timer block */
 
 /* ============================================================================

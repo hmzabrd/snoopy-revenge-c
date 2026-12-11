@@ -161,6 +161,12 @@ static int              g_paused = 0;
 static int              g_muted = 0;
 static SfxPlayer        g_sfx;
 
+/**
+ * @brief Looks up the note array and length for the requested MusicTrack.
+ * @param t      [IN]  MusicTrack enum identifier.
+ * @param outLen [OUT] Number of MusicNote entries returned.
+ * @return Pointer to static MusicNote array, or NULL for MUSIC_NONE.
+ */
 static const MusicNote *get_track_data(MusicTrack t, int *outLen)
 {
     switch (t) {
@@ -179,6 +185,11 @@ static const MusicNote *get_track_data(MusicTrack t, int *outLen)
     }
 }
 
+/**
+ * @brief Synthesizes and mixes Music + SFX into a 16-bit PCM output buffer.
+ * @param out   [OUT] Destination sample array.
+ * @param count [IN]  Number of samples to generate.
+ */
 static void fill_audio_buffer(short *out, int count)
 {
     int i;
@@ -269,6 +280,11 @@ static void fill_audio_buffer(short *out, int count)
     LeaveCriticalSection(&g_audioLock);
 }
 
+/**
+ * @brief Background Win32 thread refilling completed waveOut ping-pong buffers.
+ * @param param [IN] Unused thread parameter.
+ * @return 0 on shutdown.
+ */
 static DWORD WINAPI audio_worker_thread(LPVOID param)
 {
     int i;

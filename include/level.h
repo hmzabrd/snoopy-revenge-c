@@ -77,4 +77,14 @@ int level_verify_solvable(const GameState *state);
  */
 unsigned int level_next_rng(GameState *state);
 
+/**
+ * @brief Finds the first grid coordinates matching cellType on the board.
+ * @param state    [IN]  GameState to search.
+ * @param cellType [IN]  Target CellType ID.
+ * @param outRow   [OUT] Row index if found.
+ * @param outCol   [OUT] Column index if found.
+ * @return 1 if found, 0 otherwise.
+ */
+int level_find_tile(const GameState *state, int cellType, int *outRow, int *outCol);
+
 #endif /* LEVEL_H */

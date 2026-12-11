@@ -54,6 +54,13 @@ static void buf_put_str(int x, int y, const char *text, WORD attr)
     }
 }
 
+/**
+ * @brief Writes a null-terminated wide Unicode string into the back buffer.
+ * @param x    [IN] Starting column coordinate.
+ * @param y    [IN] Row coordinate.
+ * @param text [IN] Wide string to write.
+ * @param attr [IN] Win32 color attribute.
+ */
 static void buf_put_wstr(int x, int y, const WCHAR *text, WORD attr)
 {
     int i;
@@ -68,6 +75,15 @@ static void buf_put_wstr(int x, int y, const WCHAR *text, WORD attr)
     }
 }
 
+/**
+ * @brief Fills a rectangular area in the back buffer with a single glyph/color.
+ * @param x    [IN] Left column coordinate.
+ * @param y    [IN] Top row coordinate.
+ * @param w    [IN] Rectangle width in columns.
+ * @param h    [IN] Rectangle height in rows.
+ * @param ch   [IN] Fill Unicode glyph.
+ * @param attr [IN] Win32 color attribute.
+ */
 static void buf_fill_rect(int x, int y, int w, int h, WCHAR ch, WORD attr)
 {
     int r, c;
@@ -78,6 +94,14 @@ static void buf_fill_rect(int x, int y, int w, int h, WCHAR ch, WORD attr)
     }
 }
 
+/**
+ * @brief Draws a double-line rectangular frame in the back buffer.
+ * @param x          [IN] Left column coordinate.
+ * @param y          [IN] Top row coordinate.
+ * @param w          [IN] Box width (>= 2).
+ * @param h          [IN] Box height (>= 2).
+ * @param borderAttr [IN] Win32 color attribute for border glyphs.
+ */
 static void buf_draw_box(int x, int y, int w, int h, WORD borderAttr)
 {
     int i;
@@ -96,6 +120,14 @@ static void buf_draw_box(int x, int y, int w, int h, WORD borderAttr)
     }
 }
 
+/**
+ * @brief Draws a 4x2 sprite using uniform color attributes for all 8 sub-cells.
+ * @param sx   [IN] Left screen column.
+ * @param sy   [IN] Top screen row.
+ * @param top  [IN] Top 4 Unicode glyphs.
+ * @param bot  [IN] Bottom 4 Unicode glyphs.
+ * @param attr [IN] Win32 color attribute.
+ */
 static void buf_put_sprite(int sx, int sy, const WCHAR *top, const WCHAR *bot,
                            WORD attr)
 {
@@ -106,6 +138,15 @@ static void buf_put_sprite(int sx, int sy, const WCHAR *top, const WCHAR *bot,
     }
 }
 
+/**
+ * @brief Draws a 4x2 sprite with per-subcell foreground and background colors.
+ * @param sx      [IN] Left screen column.
+ * @param sy      [IN] Top screen row.
+ * @param top     [IN] Top 4 Unicode glyphs.
+ * @param topAttr [IN] Top 4 Win32 color attributes.
+ * @param bot     [IN] Bottom 4 Unicode glyphs.
+ * @param botAttr [IN] Bottom 4 Win32 color attributes.
+ */
 static void buf_put_sprite_ex(int sx, int sy,
                               const WCHAR top[TILE_W], const WORD topAttr[TILE_W],
                               const WCHAR bot[TILE_W], const WORD botAttr[TILE_W])
@@ -374,6 +415,68 @@ static void draw_ball_sprite(int sx, int sy, int frozen, int animFrame)
     }
 }
 
+/**
+ * @brief Renders one horizontal perimeter timer bar (20 segments, 4 chars each).
+ * @param startX         [IN] Leftmost X coordinate of the 20-segment strip.
+ * @param y              [IN] Screen row coordinate.
+ * @param baseSeg        [IN] Starting segment index (0 for top, 30 for bottom).
+ * @param reverse        [IN] Non-zero if segments count down right-to-left.
+ * @param activeSegments [IN] Number of remaining active timer segments [0..60].
+ * @param activeColor    [IN] Color of active timer segments.
+ */
+static void draw_h_timer_bar(int startX, int y, int baseSeg, int reverse,
+                             int activeSegments, WORD activeColor)
+{
+    int i, k;
+    for (i = 0; i < 20; i++) {
+        int segIdx = baseSeg + (reverse ? (19 - i) : i);
+        int x = startX + i * TILE_W;
+        WCHAR ch = (segIdx < activeSegments) ? GLYPH_TIMER_SEG : 0x2500;
+        WORD col = (segIdx < activeSegments) ? activeColor : COL_DARK_GRAY;
+        for (k = 0; k < TILE_W; k++) {
+            buf_put_char(x + k, y, ch, col);
+        }
+    }
+}
+
+/**
+ * @brief Renders one vertical perimeter timer bar (10 segments, 2x2 chars each).
+ * @param x              [IN] Left X coordinate of the 2-char border column.
+ * @param startY         [IN] Topmost Y coordinate of the 10-segment strip.
+ * @param baseSeg        [IN] Starting segment index (20 for right, 50 for left).
+ * @param reverse        [IN] Non-zero if segments count down bottom-to-top.
+ * @param lineOnRight    [IN] Non-zero to draw depleted pipe on x+1 instead of x.
+ * @param activeSegments [IN] Number of remaining active timer segments [0..60].
+ * @param activeColor    [IN] Color of active timer segments.
+ */
+static void draw_v_timer_bar(int x, int startY, int baseSeg, int reverse,
+                             int lineOnRight, int activeSegments, WORD activeColor)
+{
+    int i;
+    for (i = 0; i < 10; i++) {
+        int segIdx = baseSeg + (reverse ? (9 - i) : i);
+        int y = startY + i * TILE_H;
+        if (segIdx < activeSegments) {
+            buf_put_char(x, y, GLYPH_TIMER_SEG, activeColor);
+            buf_put_char(x + 1, y, GLYPH_TIMER_SEG, activeColor);
+            buf_put_char(x, y + 1, GLYPH_TIMER_SEG, activeColor);
+            buf_put_char(x + 1, y + 1, GLYPH_TIMER_SEG, activeColor);
+        } else {
+            WCHAR leftCh = lineOnRight ? L' ' : 0x2551;
+            WCHAR rightCh = lineOnRight ? 0x2551 : L' ';
+            buf_put_char(x, y, leftCh, COL_DARK_GRAY);
+            buf_put_char(x + 1, y, rightCh, COL_DARK_GRAY);
+            buf_put_char(x, y + 1, leftCh, COL_DARK_GRAY);
+            buf_put_char(x + 1, y + 1, rightCh, COL_DARK_GRAY);
+        }
+    }
+}
+
+/**
+ * @brief Draws the 60-segment Game Boy-style countdown perimeter around the arena.
+ * @param state     [IN] Current GameState.
+ * @param animFrame [IN] Current 2-frame animation toggle (0 or 1).
+ */
 static void draw_perimeter_timer(const GameState *state, int animFrame)
 {
     int secLeft = (state->remainingMs + 999) / 1000;
@@ -383,7 +486,6 @@ static void draw_perimeter_timer(const GameState *state, int animFrame)
     int innerY = ARENA_OFFSET_Y + 1;
     int rightX = innerX + BOARD_COLS * TILE_W;
     int botY   = innerY + BOARD_ROWS * TILE_H;
-    int i;
 
     if (secLeft < 0) secLeft = 0;
     if (secLeft > LEVEL_TIME_SEC) secLeft = LEVEL_TIME_SEC;
@@ -408,58 +510,10 @@ static void draw_perimeter_timer(const GameState *state, int animFrame)
     buf_put_char(rightX, botY, 0x2550, COL_DARK_GRAY);
     buf_put_char(rightX + 1, botY, 0x255D, COL_DARK_GRAY);
 
-    for (i = 0; i < 20; i++) {
-        int x = innerX + i * TILE_W;
-        int k;
-        WCHAR ch = (i < activeSegments) ? GLYPH_TIMER_SEG : 0x2500;
-        WORD col = (i < activeSegments) ? activeColor : COL_DARK_GRAY;
-        for (k = 0; k < TILE_W; k++) {
-            buf_put_char(x + k, ARENA_OFFSET_Y, ch, col);
-        }
-    }
-
-    for (i = 0; i < 10; i++) {
-        int segIdx = 20 + i;
-        int y = innerY + i * TILE_H;
-        if (segIdx < activeSegments) {
-            buf_put_char(rightX, y, GLYPH_TIMER_SEG, activeColor);
-            buf_put_char(rightX + 1, y, GLYPH_TIMER_SEG, activeColor);
-            buf_put_char(rightX, y + 1, GLYPH_TIMER_SEG, activeColor);
-            buf_put_char(rightX + 1, y + 1, GLYPH_TIMER_SEG, activeColor);
-        } else {
-            buf_put_char(rightX, y, L' ', COL_DARK_GRAY);
-            buf_put_char(rightX + 1, y, 0x2551, COL_DARK_GRAY);
-            buf_put_char(rightX, y + 1, L' ', COL_DARK_GRAY);
-            buf_put_char(rightX + 1, y + 1, 0x2551, COL_DARK_GRAY);
-        }
-    }
-
-    for (i = 0; i < 20; i++) {
-        int segIdx = 30 + (19 - i);
-        int x = innerX + i * TILE_W;
-        int k;
-        WCHAR ch = (segIdx < activeSegments) ? GLYPH_TIMER_SEG : 0x2500;
-        WORD col = (segIdx < activeSegments) ? activeColor : COL_DARK_GRAY;
-        for (k = 0; k < TILE_W; k++) {
-            buf_put_char(x + k, botY, ch, col);
-        }
-    }
-
-    for (i = 0; i < 10; i++) {
-        int segIdx = 50 + (9 - i);
-        int y = innerY + i * TILE_H;
-        if (segIdx < activeSegments) {
-            buf_put_char(ARENA_OFFSET_X, y, GLYPH_TIMER_SEG, activeColor);
-            buf_put_char(ARENA_OFFSET_X + 1, y, GLYPH_TIMER_SEG, activeColor);
-            buf_put_char(ARENA_OFFSET_X, y + 1, GLYPH_TIMER_SEG, activeColor);
-            buf_put_char(ARENA_OFFSET_X + 1, y + 1, GLYPH_TIMER_SEG, activeColor);
-        } else {
-            buf_put_char(ARENA_OFFSET_X, y, 0x2551, COL_DARK_GRAY);
-            buf_put_char(ARENA_OFFSET_X + 1, y, L' ', COL_DARK_GRAY);
-            buf_put_char(ARENA_OFFSET_X, y + 1, 0x2551, COL_DARK_GRAY);
-            buf_put_char(ARENA_OFFSET_X + 1, y + 1, L' ', COL_DARK_GRAY);
-        }
-    }
+    draw_h_timer_bar(innerX, ARENA_OFFSET_Y, 0, 0, activeSegments, activeColor);
+    draw_v_timer_bar(rightX, innerY, 20, 0, 1, activeSegments, activeColor);
+    draw_h_timer_bar(innerX, botY, 30, 1, activeSegments, activeColor);
+    draw_v_timer_bar(ARENA_OFFSET_X, innerY, 50, 1, 0, activeSegments, activeColor);
 }
 
 /* ============================================================================

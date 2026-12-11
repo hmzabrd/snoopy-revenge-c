@@ -17,6 +17,27 @@
 #define MENU_OPTION_COUNT 7
 
 /**
+ * @brief Prints a centered framed header box used across menu screens.
+ * @param title [IN] Header title text.
+ * @param color [IN] Win32 foreground color attribute.
+ */
+static void print_screen_header(const char *title, int color)
+{
+    int titleLen = (int)strlen(title);
+    int leftPad = (66 - titleLen) / 2;
+    int rightPad = 66 - titleLen - leftPad;
+
+    if (leftPad < 0) leftPad = 0;
+    if (rightPad < 0) rightPad = 0;
+
+    console_clear();
+    console_set_color(color);
+    printf("\n   +------------------------------------------------------------------+\n");
+    printf("   |%*s%s%*s|\n", leftPad, "", title, rightPad, "");
+    printf("   +------------------------------------------------------------------+\n\n");
+}
+
+/**
  * @brief Initializes baseline campaign/seed settings before loading a level.
  * @param state      [OUT] GameState reset to starting campaign defaults.
  * @param diff       [IN]  Selected DifficultyMode.
@@ -44,11 +65,7 @@ static int prompt_difficulty(DifficultyMode *outDiff, int soundMuted)
 
     while (1) {
         MenuKey key;
-        console_clear();
-        console_set_color(COL_YELLOW);
-        printf("\n   +------------------------------------------------------------------+\n");
-        printf("   |                        SELECT DIFFICULTY                         |\n");
-        printf("   +------------------------------------------------------------------+\n\n");
+        print_screen_header("SELECT DIFFICULTY", COL_YELLOW);
 
         console_set_color(selected == 0 ? COL_YELLOW : COL_WHITE);
         printf("     %s  Normal    (Standard ball & boss speed, 1.0x score)\n",
@@ -92,11 +109,7 @@ static void show_rules_screen(void)
 {
     int key;
 
-    console_clear();
-    console_set_color(COL_YELLOW);
-    printf("\n   +-----------------------------------------------------------------------+\n");
-    printf("   |               SNOOPY'S REVENGE - RULES & CONTROLS (1/2)               |\n");
-    printf("   +-----------------------------------------------------------------------+\n\n");
+    print_screen_header("SNOOPY'S REVENGE - RULES & CONTROLS (1/2)", COL_YELLOW);
 
     console_set_color(COL_WHITE);
     printf("   STORY & GOAL:\n");
@@ -142,12 +155,7 @@ static void show_scores_screen(void)
     ScoreEntry entries[MAX_HIGH_SCORES];
     int count, i;
 
-    console_clear();
-    console_set_color(COL_YELLOW);
-    printf("\n   +------------------------------------------------------------------+\n");
-    printf("   |                     ARCADE HALL OF FAME (TOP %2d)                 |\n",
-           MAX_HIGH_SCORES);
-    printf("   +------------------------------------------------------------------+\n\n");
+    print_screen_header("ARCADE HALL OF FAME (TOP 10)", COL_YELLOW);
 
     count = save_load_top_scores(entries, MAX_HIGH_SCORES);
     if (count == 0) {
@@ -240,11 +248,7 @@ void menu_run(void)
 
         case 1: { /* Load Saved Game */
             char saveName[32];
-            console_clear();
-            console_set_color(COL_CYAN);
-            printf("\n   +------------------------------------------------------------------+\n");
-            printf("   |                         LOAD SAVED GAME                          |\n");
-            printf("   +------------------------------------------------------------------+\n\n");
+            print_screen_header("LOAD SAVED GAME", COL_CYAN);
             console_set_color(COL_DARK_GRAY);
             printf("   Press [Esc] to return to Main Menu.\n\n");
             if (!console_read_field("   Save slot name: ", saveName, 20, 1, 0)) {
@@ -272,11 +276,7 @@ void menu_run(void)
         case 3: { /* Jump to Level via Password */
             char pw[MAX_PASSWORD_LEN + 1];
             int lvl;
-            console_clear();
-            console_set_color(COL_CYAN);
-            printf("\n   +------------------------------------------------------------------+\n");
-            printf("   |                      JUMP TO LEVEL PASSWORD                      |\n");
-            printf("   +------------------------------------------------------------------+\n\n");
+            print_screen_header("JUMP TO LEVEL PASSWORD", COL_CYAN);
             console_set_color(COL_DARK_GRAY);
             printf("   Press [Esc] to return to Main Menu.\n\n");
             if (!console_read_field("   Password: ", pw, MAX_PASSWORD_LEN, 1, 0)) {
@@ -318,11 +318,7 @@ void menu_run(void)
             if (!prompt_difficulty(&diff, soundMuted)) {
                 break;
             }
-            console_clear();
-            console_set_color(COL_GREEN);
-            printf("\n   +------------------------------------------------------------------+\n");
-            printf("   |                       SEED LEVEL GENERATOR                       |\n");
-            printf("   +------------------------------------------------------------------+\n\n");
+            print_screen_header("SEED LEVEL GENERATOR", COL_GREEN);
             console_set_color(COL_WHITE);
             printf("   Enter up to %d characters (A-Z, 0-9) for a deterministic custom level.\n",
                    SEED_INPUT_MAX);

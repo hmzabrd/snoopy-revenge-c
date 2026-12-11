@@ -53,28 +53,7 @@ static void set_toast(GameState *state, const char *msg)
     state->toastTimerMs = TOAST_DURATION_MS;
 }
 
-/**
- * @brief Finds the coordinates of a tile matching cellType on the board.
- * @param state    [IN]  GameState to scan.
- * @param cellType [IN]  Target CellType.
- * @param outR     [OUT] Row coordinate if found.
- * @param outC     [OUT] Column coordinate if found.
- * @return 1 if found, 0 otherwise.
- */
-static int find_tile(const GameState *state, int cellType, int *outR, int *outC)
-{
-    int r, c;
-    for (r = 0; r < BOARD_ROWS; r++) {
-        for (c = 0; c < BOARD_COLS; c++) {
-            if (state->board[r][c] == cellType) {
-                *outR = r;
-                *outC = c;
-                return 1;
-            }
-        }
-    }
-    return 0;
-}
+/* Replaced find_tile with shared level_find_tile() from level.h. */
 
 /**
  * @brief Checks if any active entity (Boss or Minion) occupies cell (r, c).
@@ -209,10 +188,102 @@ static int pick_safe_empty_cell(GameState *state, int minDist, int *outR, int *o
  * @param pushDc  [IN]     Knockback col direction.
  * @param hitMsg  [IN]     Toast prefix describing the hit.
  */
+/**
+ * @brief Unlocks all corner Boss Cages and clears minions/telegraphs on Boss defeat.
+ * @param state [IN/OUT] Active GameState.
+ */
+static void defeat_boss(GameState *state)
+{
+    int r, c;
+    int bonus = BOSS_DEFEAT_BONUS;
+    if (state->difficulty == DIFF_HARDCORE) {
+        bonus = (bonus * HARDCORE_SCORE_NUM) / HARDCORE_SCORE_DEN;
+    }
+
+    state->boss.active = 0;
+    state->totalScore += bonus;
+    state->minionCount = 0;
+    state->telegraphCount = 0;
+    memset(state->minions, 0, sizeof(state->minions));
+    memset(state->projectiles, 0, sizeof(state->projectiles));
+
+    for (r = 0; r < BOARD_ROWS; r++) {
+        for (c = 0; c < BOARD_COLS; c++) {
+            if (state->board[r][c] == CELL_BOSS_CAGE) {
+                state->board[r][c] = CELL_EMPTY;
+            }
+        }
+    }
+
+    console_play_sound(SND_VICTORY, state->soundMuted);
+    set_toast(state, "RED BARON DEFEATED! Corner cages opened - rescue all 4 birds!");
+}
+
+/**
+ * @brief Triggers Phase 2 reinforcements (2nd ball + telegraphed trap drops).
+ * @param state [IN/OUT] Active GameState.
+ */
+static void spawn_boss_phase2(GameState *state)
+{
+    int tr, tc, n;
+    state->boss.phase = 2;
+    state->boss.phase2Triggered = 1;
+
+    if (state->ballCount < MAX_BALLS) {
+        int br = 1, bc = 17;
+        if (abs(br - state->snoopy.row) + abs(bc - state->snoopy.col) < 4) {
+            br = 8;
+            bc = 2;
+        }
+        state->balls[state->ballCount].row = br;
+        state->balls[state->ballCount].col = bc;
+        state->balls[state->ballCount].dRow = 1;
+        state->balls[state->ballCount].dCol = -1;
+        state->balls[state->ballCount].active = 1;
+        state->ballCount++;
+    }
+
+    for (n = 0; n < 2; n++) {
+        if (pick_safe_empty_cell(state, 3, &tr, &tc)) {
+            add_telegraph(state, tr, tc, BOSS_TELEGRAPH_MS + 400, 1);
+        }
+    }
+    set_toast(state, "PHASE 2! Red Baron summoned a 2nd Ball & incoming Traps!");
+}
+
+/**
+ * @brief Triggers Phase 3 reinforcements (Scout Biplanes + Mystery crate refills).
+ * @param state [IN/OUT] Active GameState.
+ */
+static void spawn_boss_phase3(GameState *state)
+{
+    int mr, mc, sr, sc, n;
+    state->boss.phase = 3;
+    state->boss.phase3Triggered = 1;
+
+    for (n = 0; n < 2 && state->minionCount < MAX_MINIONS; n++) {
+        if (pick_safe_empty_cell(state, 4, &mr, &mc)) {
+            Minion *m = &state->minions[state->minionCount++];
+            m->row = mr;
+            m->col = mc;
+            m->dRow = (n == 0) ? 0 : 1;
+            m->dCol = (n == 0) ? 1 : 0;
+            m->active = 1;
+        }
+    }
+
+    for (n = 0; n < 2; n++) {
+        if (pick_safe_empty_cell(state, 2, &sr, &sc)) {
+            state->board[sr][sc] = CELL_SURPRISE;
+        }
+    }
+    set_toast(state, "FINAL PHASE! Red Baron deployed Scout Biplanes!");
+}
+
 static void damage_boss(GameState *state, int amount, int pushDr, int pushDc,
                         const char *hitMsg)
 {
-    int r, c;
+    int kr, kc;
     if (!state->boss.active) {
         return;
     }
@@ -238,94 +309,24 @@ static void damage_boss(GameState *state, int amount, int pushDr, int pushDc,
     console_play_sound(SND_HIT_BOSS, state->soundMuted);
 
     /* Knock back 1 tile if empty. */
-    {
-        int kr = state->boss.row + pushDr;
-        int kc = state->boss.col + pushDc;
-        if (in_bounds(kr, kc) && state->board[kr][kc] == CELL_EMPTY &&
-            !(kr == state->snoopy.row && kc == state->snoopy.col)) {
-            state->boss.row = kr;
-            state->boss.col = kc;
-        }
+    kr = state->boss.row + pushDr;
+    kc = state->boss.col + pushDc;
+    if (in_bounds(kr, kc) && state->board[kr][kc] == CELL_EMPTY &&
+        !(kr == state->snoopy.row && kc == state->snoopy.col)) {
+        state->boss.row = kr;
+        state->boss.col = kc;
     }
 
     if (state->boss.hp == 0) {
-        int bonus = BOSS_DEFEAT_BONUS;
-        if (state->difficulty == DIFF_HARDCORE) {
-            bonus = (bonus * HARDCORE_SCORE_NUM) / HARDCORE_SCORE_DEN;
-        }
-        state->boss.active = 0;
-        state->totalScore += bonus;
-        state->minionCount = 0;
-        state->telegraphCount = 0;
-        memset(state->minions, 0, sizeof(state->minions));
-        memset(state->projectiles, 0, sizeof(state->projectiles));
-
-        /* Unlock all Boss Corner Cages (14 -> 0) so Snoopy can rescue all 4 birds. */
-        for (r = 0; r < BOARD_ROWS; r++) {
-            for (c = 0; c < BOARD_COLS; c++) {
-                if (state->board[r][c] == CELL_BOSS_CAGE) {
-                    state->board[r][c] = CELL_EMPTY;
-                }
-            }
-        }
-
-        console_play_sound(SND_VICTORY, state->soundMuted);
-        set_toast(state, "RED BARON DEFEATED! Corner cages opened - rescue all 4 birds!");
+        defeat_boss(state);
         return;
     }
-
-    /* Phase 2 trigger at 2 HP: summon 2nd ball + telegraphed trap drops. */
     if (state->boss.hp <= 2 && !state->boss.phase2Triggered) {
-        int tr, tc, n;
-        state->boss.phase = 2;
-        state->boss.phase2Triggered = 1;
-
-        if (state->ballCount < MAX_BALLS) {
-            int br = 1, bc = 17;
-            if (abs(br - state->snoopy.row) + abs(bc - state->snoopy.col) < 4) {
-                br = 8;
-                bc = 2;
-            }
-            state->balls[state->ballCount].row = br;
-            state->balls[state->ballCount].col = bc;
-            state->balls[state->ballCount].dRow = 1;
-            state->balls[state->ballCount].dCol = -1;
-            state->balls[state->ballCount].active = 1;
-            state->ballCount++;
-        }
-
-        for (n = 0; n < 2; n++) {
-            if (pick_safe_empty_cell(state, 3, &tr, &tc)) {
-                add_telegraph(state, tr, tc, BOSS_TELEGRAPH_MS + 400, 1);
-            }
-        }
-        set_toast(state, "PHASE 2! Red Baron summoned a 2nd Ball & incoming Traps!");
+        spawn_boss_phase2(state);
         return;
     }
-
-    /* Phase 3 trigger at 1 HP: spawn Scout Biplanes + refresh supply crates. */
     if (state->boss.hp <= 1 && !state->boss.phase3Triggered) {
-        int mr, mc, sr, sc, n;
-        state->boss.phase = 3;
-        state->boss.phase3Triggered = 1;
-
-        for (n = 0; n < 2 && state->minionCount < MAX_MINIONS; n++) {
-            if (pick_safe_empty_cell(state, 4, &mr, &mc)) {
-                Minion *m = &state->minions[state->minionCount++];
-                m->row = mr;
-                m->col = mc;
-                m->dRow = (n == 0) ? 0 : 1;
-                m->dCol = (n == 0) ? 1 : 0;
-                m->active = 1;
-            }
-        }
-
-        for (n = 0; n < 2; n++) {
-            if (pick_safe_empty_cell(state, 2, &sr, &sc)) {
-                state->board[sr][sc] = CELL_SURPRISE;
-            }
-        }
-        set_toast(state, "FINAL PHASE! Red Baron deployed Scout Biplanes!");
+        spawn_boss_phase3(state);
         return;
     }
 
@@ -417,6 +418,84 @@ static void trigger_surprise_effect(GameState *state)
     }
 }
 
+/**
+ * @brief Pushes a single-use Push-Once block (6) one cell forward and locks it.
+ * @param state [IN/OUT] Active GameState.
+ * @param nr    [IN]     Target block row.
+ * @param nc    [IN]     Target block col.
+ * @param dr    [IN]     Push row delta.
+ * @param dc    [IN]     Push col delta.
+ * @return 1 if block moved and Snoopy stepped forward, 0 if blocked.
+ */
+static int handle_push_once(GameState *state, int nr, int nc, int dr, int dc)
+{
+    int pr = nr + dr;
+    int pc = nc + dc;
+    if (state->pushUsed[nr][nc] || !in_bounds(pr, pc) ||
+        state->board[pr][pc] != CELL_EMPTY ||
+        is_occupied_by_enemy(state, pr, pc)) {
+        return 0;
+    }
+    state->board[pr][pc] = CELL_PUSH_ONCE;
+    state->pushUsed[pr][pc] = 1;
+    state->board[nr][nc] = CELL_EMPTY;
+    state->snoopy.row = nr;
+    state->snoopy.col = nc;
+    console_play_sound(SND_PUSH, state->soundMuted);
+    check_entity_collisions(state);
+    return 1;
+}
+
+/**
+ * @brief Slides an Auto-Push block (2) in Snoopy's push direction until blocked
+ *        or crushing The Red Baron Boss.
+ * @param state [IN/OUT] Active GameState.
+ * @param nr    [IN]     Target block row.
+ * @param nc    [IN]     Target block col.
+ * @param dr    [IN]     Push row delta.
+ * @param dc    [IN]     Push col delta.
+ * @return 1 if block slid or crushed the Boss, 0 if blocked.
+ */
+static int handle_sliding_block(GameState *state, int nr, int nc, int dr, int dc)
+{
+    int sr = nr;
+    int sc = nc;
+    int hitBoss = 0;
+
+    while (in_bounds(sr + dr, sc + dc)) {
+        int aheadR = sr + dr;
+        int aheadC = sc + dc;
+        if (state->boss.active &&
+            aheadR == state->boss.row && aheadC == state->boss.col) {
+            hitBoss = 1;
+            break;
+        }
+        if (state->board[aheadR][aheadC] != CELL_EMPTY ||
+            is_occupied_by_enemy(state, aheadR, aheadC)) {
+            break;
+        }
+        sr = aheadR;
+        sc = aheadC;
+    }
+
+    if (!hitBoss && sr == nr && sc == nc) {
+        return 0;
+    }
+
+    state->board[nr][nc] = CELL_EMPTY;
+    state->board[sr][sc] = CELL_PUSH_AUTO;
+    if (sr != nr || sc != nc) {
+        state->snoopy.row = nr;
+        state->snoopy.col = nc;
+        console_play_sound(SND_SLIDE, state->soundMuted);
+    }
+    if (hitBoss) {
+        damage_boss(state, 1, dr, dc, "SLIDING BLOCK CRUSH!");
+    }
+    check_entity_collisions(state);
+    return 1;
+}
+
 int game_move_snoopy(GameState *state, Direction dir)
 {
     int dr, dc, nr, nc, cell;
@@ -449,69 +528,16 @@ int game_move_snoopy(GameState *state, Direction dir)
     }
 
     if (cell == CELL_WALL || cell == CELL_BREAKABLE ||
-        cell == CELL_SURPRISE || cell == CELL_BOSS_CAGE) {
-        return 0;
-    }
-
-    if (cell == CELL_BLINK && state->blinkVisible) {
+        cell == CELL_SURPRISE || cell == CELL_BOSS_CAGE ||
+        (cell == CELL_BLINK && state->blinkVisible)) {
         return 0;
     }
 
     if (cell == CELL_PUSH_ONCE) {
-        int pr = nr + dr;
-        int pc = nc + dc;
-        if (state->pushUsed[nr][nc] || !in_bounds(pr, pc) ||
-            state->board[pr][pc] != CELL_EMPTY ||
-            is_occupied_by_enemy(state, pr, pc)) {
-            return 0;
-        }
-        state->board[pr][pc] = CELL_PUSH_ONCE;
-        state->pushUsed[pr][pc] = 1;
-        state->board[nr][nc] = CELL_EMPTY;
-        state->snoopy.row = nr;
-        state->snoopy.col = nc;
-        console_play_sound(SND_PUSH, state->soundMuted);
-        check_entity_collisions(state);
-        return 1;
+        return handle_push_once(state, nr, nc, dr, dc);
     }
-
     if (cell == CELL_PUSH_AUTO) {
-        int sr = nr;
-        int sc = nc;
-        int hitBoss = 0;
-
-        while (in_bounds(sr + dr, sc + dc)) {
-            int aheadR = sr + dr;
-            int aheadC = sc + dc;
-            if (state->boss.active &&
-                aheadR == state->boss.row && aheadC == state->boss.col) {
-                hitBoss = 1;
-                break;
-            }
-            if (state->board[aheadR][aheadC] != CELL_EMPTY ||
-                is_occupied_by_enemy(state, aheadR, aheadC)) {
-                break;
-            }
-            sr = aheadR;
-            sc = aheadC;
-        }
-
-        if (!hitBoss && sr == nr && sc == nc) {
-            return 0;
-        }
-
-        state->board[nr][nc] = CELL_EMPTY;
-        state->board[sr][sc] = CELL_PUSH_AUTO;
-        if (sr != nr || sc != nc) {
-            state->snoopy.row = nr;
-            state->snoopy.col = nc;
-            console_play_sound(SND_SLIDE, state->soundMuted);
-        }
-        if (hitBoss) {
-            damage_boss(state, 1, dr, dc, "SLIDING BLOCK CRUSH!");
-        }
-        check_entity_collisions(state);
-        return 1;
+        return handle_sliding_block(state, nr, nc, dr, dc);
     }
 
     /* Walk onto target tile. */
@@ -535,7 +561,7 @@ int game_move_snoopy(GameState *state, Direction dir)
     } else if (cell == CELL_PORTAL_A || cell == CELL_PORTAL_B) {
         int destType = (cell == CELL_PORTAL_A) ? CELL_PORTAL_B : CELL_PORTAL_A;
         int pr, pc;
-        if (find_tile(state, destType, &pr, &pc)) {
+        if (level_find_tile(state, destType, &pr, &pc)) {
             state->snoopy.row = pr;
             state->snoopy.col = pc;
             console_play_sound(SND_PORTAL, state->soundMuted);
@@ -633,12 +659,12 @@ void game_update_balls(GameState *state)
         b->row = nr;
         b->col = nc;
 
-        /* Ball can also ride Teleporter Portals (PDF intro mechanic). */
+        /* Ball can also ride Teleporter Portals. */
         tile = state->board[nr][nc];
         if (tile == CELL_PORTAL_A || tile == CELL_PORTAL_B) {
             int destType = (tile == CELL_PORTAL_A) ? CELL_PORTAL_B : CELL_PORTAL_A;
             int pr, pc;
-            if (find_tile(state, destType, &pr, &pc)) {
+            if (level_find_tile(state, destType, &pr, &pc)) {
                 b->row = pr;
                 b->col = pc;
             }
