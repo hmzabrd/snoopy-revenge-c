@@ -1319,7 +1319,7 @@ void console_render_visual_guide(void)
         "Slides in push dir; hits Boss!", "Pushes 1 tile once, then locks",
         "Instant death unless Shielded", "Indestructible stone wall",
         "Toggles solid/walkable every 3s", "Freeze, Shield, +Life, Shot/Malus",
-        "Warps Snoopy & bouncing Balls", "Boss (4 HP) -> unlocks # cages"
+        "Warps Snoopy to linked portal", "Boss (4 HP) -> unlocks # cages"
     };
     int i;
 

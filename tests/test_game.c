@@ -255,16 +255,53 @@ static int test_balls_and_portals(void)
     TEST_ASSERT(s.balls[0].dRow == 1 && s.balls[0].dCol == 1);
     TEST_ASSERT(s.board[1][1] == CELL_WALL);
 
-    /* Teleporter warps both ball and Snoopy */
+    /* Teleporter warps Snoopy while diagonal balls pass over portals unchanged. */
     s.board[2][2] = CELL_PORTAL_A;
     s.board[8][15] = CELL_PORTAL_B;
     game_update_balls(&s);
-    TEST_ASSERT(s.balls[0].row == 8 && s.balls[0].col == 15);
+    TEST_ASSERT(s.balls[0].row == 2 && s.balls[0].col == 2);
 
     s.snoopy.row = 2;
     s.snoopy.col = 1;
     TEST_ASSERT(game_move_snoopy(&s, DIR_RIGHT) == 1);
     TEST_ASSERT(s.snoopy.row == 8 && s.snoopy.col == 15);
+    return 0;
+}
+
+static int test_projectile_blocked_by_crates(void)
+{
+    GameState s;
+    int ticks;
+
+    /* Breakable crate blocks Bark Shot before reaching Boss. */
+    init_blank_state(&s);
+    s.boss.active = 1;
+    s.boss.hp = BOSS_MAX_HP;
+    s.boss.maxHp = BOSS_MAX_HP;
+    s.boss.phase = 1;
+    s.boss.row = 2;
+    s.boss.col = 9;
+    s.board[4][9] = CELL_BREAKABLE;
+    s.snoopy.row = 6;
+    s.snoopy.col = 9;
+    s.facing = DIR_UP;
+    s.attackCharges = 2;
+
+    TEST_ASSERT(game_fire_projectile(&s) == 1);
+    for (ticks = 0; ticks < 8; ticks++) {
+        game_tick(&s, PROJECTILE_STEP_MS);
+    }
+    TEST_ASSERT(s.boss.hp == BOSS_MAX_HP);
+    TEST_ASSERT(s.board[4][9] == CELL_BREAKABLE);
+
+    /* Surprise crate also blocks Bark Shot before reaching Boss. */
+    s.board[4][9] = CELL_SURPRISE;
+    TEST_ASSERT(game_fire_projectile(&s) == 1);
+    for (ticks = 0; ticks < 8; ticks++) {
+        game_tick(&s, PROJECTILE_STEP_MS);
+    }
+    TEST_ASSERT(s.boss.hp == BOSS_MAX_HP);
+    TEST_ASSERT(s.board[4][9] == CELL_SURPRISE);
     return 0;
 }
 
@@ -526,7 +563,9 @@ int main(void)
     if (test_blink_and_shield_and_birds() != 0) return 1;
     printf("  [PASS] Blinking blocks, shield protection, bird rescue win\n");
     if (test_balls_and_portals() != 0) return 1;
-    printf("  [PASS] Ball wall bounce, obstacle pass-through, teleporters\n");
+    printf("  [PASS] Ball wall bounce, obstacle/portal pass-through, Snoopy teleporter\n");
+    if (test_projectile_blocked_by_crates() != 0) return 1;
+    printf("  [PASS] Bark Shot projectiles blocked by Breakable & Surprise crates\n");
     if (test_boss_combat_and_cage_unlock() != 0) return 1;
     printf("  [PASS] Red Baron stun, anti-mash, 4-HP phases & all-board cage unlock\n");
     if (test_shield_timeout_trap_and_pause() != 0) return 1;

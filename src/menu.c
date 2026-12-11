@@ -178,6 +178,39 @@ static void show_scores_screen(void)
     console_wait_key();
 }
 
+/**
+ * @brief Displays a Quit confirmation screen requiring Enter to exit.
+ * @param soundMuted [IN] Non-zero if audio is muted.
+ * @return 1 if the user confirmed with Enter, 0 if cancelled via Esc/N.
+ */
+static int confirm_quit(int soundMuted)
+{
+    print_screen_header("CONFIRM QUIT", COL_RED);
+    console_set_color(COL_WHITE);
+    printf("   Are you sure you want to quit Snoopy's Revenge?\n\n");
+    console_set_color(COL_YELLOW);
+    printf("   [Enter]  ");
+    console_set_color(COL_LIGHT_GRAY);
+    printf("Confirm and Exit Game\n");
+    console_set_color(COL_CYAN);
+    printf("   [Esc]    ");
+    console_set_color(COL_LIGHT_GRAY);
+    printf("Cancel and Return to Main Menu\n");
+    fflush(stdout);
+
+    while (1) {
+        int key = console_wait_key();
+        if (key == '\r' || key == '\n') {
+            console_play_sound(SND_MENU_SELECT, soundMuted);
+            return 1;
+        }
+        if (key == KEY_ESC || key == 'n') {
+            console_play_sound(SND_MENU_MOVE, soundMuted);
+            return 0;
+        }
+    }
+}
+
 void menu_run(void)
 {
     int running = 1;
@@ -238,9 +271,7 @@ void menu_run(void)
             if (level_load_campaign(&state, 1)) {
                 game_run_session(&state);
                 soundMuted = state.soundMuted;
-                console_clear();
-    console_flush_input();
-    audio_set_music(MUSIC_MENU);
+                audio_set_music(MUSIC_MENU);
             } else {
                 console_clear();
                 console_set_color(COL_RED);
@@ -264,9 +295,7 @@ void menu_run(void)
                 state.soundMuted = soundMuted;
                 game_run_session(&state);
                 soundMuted = state.soundMuted;
-                console_clear();
-    console_flush_input();
-    audio_set_music(MUSIC_MENU);
+                audio_set_music(MUSIC_MENU);
             } else {
                 console_set_color(COL_RED);
                 printf("\n   Save file not found or invalid.\n");
@@ -300,9 +329,7 @@ void menu_run(void)
                 if (level_load_campaign(&state, lvl)) {
                     game_run_session(&state);
                     soundMuted = state.soundMuted;
-                    console_clear();
-    console_flush_input();
-    audio_set_music(MUSIC_MENU);
+                    audio_set_music(MUSIC_MENU);
                 } else {
                     console_set_color(COL_RED);
                     printf("\n   Error: Could not load or validate Campaign Level %d.\n", lvl);
@@ -342,14 +369,14 @@ void menu_run(void)
             level_generate_from_seed(&state, seed);
             game_run_session(&state);
             soundMuted = state.soundMuted;
-            console_clear();
-    console_flush_input();
-    audio_set_music(MUSIC_MENU);
+            audio_set_music(MUSIC_MENU);
             break;
         }
 
         case 6: /* Quit */
-            running = 0;
+            if (confirm_quit(soundMuted)) {
+                running = 0;
+            }
             break;
 
         default:

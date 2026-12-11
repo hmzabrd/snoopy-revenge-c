@@ -652,7 +652,7 @@ void game_update_balls(GameState *state)
 
     for (i = 0; i < state->ballCount; i++) {
         Ball *b = &state->balls[i];
-        int nr, nc, tile;
+        int nr, nc;
         if (!b->active) {
             continue;
         }
@@ -671,19 +671,6 @@ void game_update_balls(GameState *state)
 
         b->row = nr;
         b->col = nc;
-
-        /* Ball can also ride Teleporter Portals. */
-        if (in_bounds(nr, nc)) {
-            tile = state->board[nr][nc];
-            if (tile == CELL_PORTAL_A || tile == CELL_PORTAL_B) {
-                int destType = (tile == CELL_PORTAL_A) ? CELL_PORTAL_B : CELL_PORTAL_A;
-                int pr, pc;
-                if (level_find_tile(state, destType, &pr, &pc)) {
-                    b->row = pr;
-                    b->col = pc;
-                }
-            }
-        }
     }
 }
 
@@ -738,6 +725,7 @@ static void update_projectiles(GameState *state)
         cell = state->board[nr][nc];
         if (cell == CELL_WALL || cell == CELL_BOSS_CAGE ||
             cell == CELL_PUSH_ONCE || cell == CELL_PUSH_AUTO ||
+            cell == CELL_BREAKABLE || cell == CELL_SURPRISE ||
             (cell == CELL_BLINK && state->blinkVisible)) {
             p->active = 0;
             continue;
